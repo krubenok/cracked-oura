@@ -76,12 +76,28 @@ export function decodeDaySummary(
   let activeKcalPerKg = 0;
   let totalKcalPerKg = 0;
 
+  // Reconstruct true hardware-clock occurrence timestamps from ring_ts (100ms decisecond ticks).
+  // event_time_ms is the BLE sync arrival time (>= true occurrence time), so the minimum
+  // (event_time_ms - ring_ts * 100) across valid rows anchors the exact ring boot epoch.
+  let ringBootMs: number | null = null;
+  for (const r of rows) {
+    if (r.ring_ts > 0 && Number.isFinite(r.event_time_ms) && r.event_time_ms > 0) {
+      const candidate = r.event_time_ms - r.ring_ts * 100;
+      if (ringBootMs === null || candidate < ringBootMs) {
+        ringBootMs = candidate;
+      }
+    }
+  }
+
   for (const row of rows) {
     tagCounts[row.tag] = (tagCounts[row.tag] || 0) + 1;
     const bytes = hexToBytes(row.hex);
     if (bytes.length < 6) continue;
     const tag = bytes[0];
     const payload = bytes.subarray(6);
+    const eventMs = ringBootMs !== null && row.ring_ts > 0
+      ? ringBootMs + row.ring_ts * 100
+      : row.event_time_ms;
 
     if ((tag === 0x46 || tag === 0x69 || tag === 0x75) && payload.length >= 6) {
       const t1 = readUInt16LE(payload, 0) / 100;
@@ -89,7 +105,7 @@ export function decodeDaySummary(
       const t3 = readUInt16LE(payload, 4) / 100;
       const maxC = Math.max(t1, t2, t3);
       const maxF = (maxC * 9) / 5 + 32;
-      tempSeries.push({ ringTs: row.ring_ts, ts: row.event_time_ms, t1, t2, t3, maxC, maxF });
+      tempSeries.push({ ringTs: row.ring_ts, ts: eventMs, t1, t2, t3, maxC, maxF });
     } else if (tag === 0x47 && payload.length >= 4) {
       const orientation = payload[0] >> 5;
       const motionSeconds = payload[0] & 0x1f;
@@ -109,7 +125,7 @@ export function decodeDaySummary(
 
       motionEvents.push({
         ringTs: row.ring_ts,
-        ts: row.event_time_ms,
+        ts: eventMs,
         orientation,
         motionSeconds,
         rhythmicGait,
@@ -129,7 +145,7 @@ export function decodeDaySummary(
       for (let i = 1; i < payload.length; i++) {
         const b = payload[i];
         const m = Number((b < 0x80 ? b * 0.1 : 12.8 + (b - 128) * 0.2).toFixed(2));
-        activityMets.push({ ringTs: row.ring_ts, ts: row.event_time_ms, met: m });
+        activityMets.push({ ringTs: row.ring_ts, ts: eventMs + (i - 1) * 60000, met: m });
         if (m > peakMet) peakMet = m;
       }
     } else if (tag === 0x80 && payload.length >= 2) {
@@ -148,7 +164,7 @@ export function decodeDaySummary(
         const avg = Math.round(hrBpm.reduce((a, c) => a + c, 0) / hrBpm.length);
         hrSeries.push({
           ringTs: row.ring_ts,
-          ts: row.event_time_ms,
+          ts: eventMs,
           bpm: avg,
           min: Math.min(...hrBpm),
           max: Math.max(...hrBpm),
@@ -178,7 +194,7 @@ export function decodeDaySummary(
         const avg = Math.round(hrBpm.reduce((a, c) => a + c, 0) / hrBpm.length);
         hrSeries.push({
           ringTs: row.ring_ts,
-          ts: row.event_time_ms,
+          ts: eventMs,
           bpm: avg,
           min: Math.min(...hrBpm),
           max: Math.max(...hrBpm),
@@ -191,7 +207,7 @@ export function decodeDaySummary(
         const rmssd = payload[i + 1];
         if (bpm > 25 && bpm < 230) {
           allHrBpms.push(bpm);
-          hrSeries.push({ ringTs: row.ring_ts, ts: row.event_time_ms, bpm, min: bpm, max: bpm, beats: 1 });
+          hrSeries.push({ ringTs: row.ring_ts, ts: eventMs, bpm, min: bpm, max: bpm, beats: 1 });
         }
         if (rmssd > 0) hrvSamples.push(rmssd);
       }
@@ -209,7 +225,7 @@ export function decodeDaySummary(
         const avg = Math.round(hrBpm.reduce((a, c) => a + c, 0) / hrBpm.length);
         hrSeries.push({
           ringTs: row.ring_ts,
-          ts: row.event_time_ms,
+          ts: eventMs,
           bpm: avg,
           min: Math.min(...hrBpm),
           max: Math.max(...hrBpm),
