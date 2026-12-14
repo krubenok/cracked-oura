@@ -20,6 +20,7 @@ struct DashboardView: View {
                     if let err = store.errorMessage {
                         errorBanner(err)
                     }
+                    strainReadinessHero
                     kpiGrid
                     ChartsSectionView(summary: store.summary) {
                         Task { await HapticsClient.liveValue.selectionTick() }
@@ -175,6 +176,89 @@ struct DashboardView: View {
                 .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
                 .shadow(color: Color.black.opacity(0.025), radius: 4, y: 1)
         )
+    }
+
+    // MARK: - Day Strain & Readiness Hero Rings
+
+    private var strainReadinessHero: some View {
+        let strain = store.summary.dayStrain
+        let readiness = store.summary.readiness
+        let strainProgress = min(1.0, max(0.0, (strain?.score ?? 0) / 21.0))
+        let readinessProgress = min(1.0, max(0.0, Double(readiness?.score ?? 0) / 100.0))
+
+        return HStack(spacing: 12) {
+            heroRingCard(
+                title: "DAY STRAIN",
+                value: strain.map { String(format: "%.1f", $0.score) } ?? "0.0",
+                denominator: "/ 21",
+                subtitle: strain?.level ?? "Restorative",
+                progress: strainProgress,
+                gradient: [Theme.amber, Theme.rose]
+            )
+
+            heroRingCard(
+                title: "READINESS",
+                value: readiness.map { "\($0.score)" } ?? "—",
+                denominator: readiness != nil ? "/ 100" : "",
+                subtitle: readiness?.status ?? "Baseline",
+                progress: readinessProgress,
+                gradient: [Theme.emerald, Theme.blue]
+            )
+        }
+        .animation(Theme.spring, value: strain?.score ?? 0)
+        .animation(Theme.spring, value: readiness?.score ?? 0)
+    }
+
+    private func heroRingCard(
+        title: String,
+        value: String,
+        denominator: String,
+        subtitle: String,
+        progress: Double,
+        gradient: [Color]
+    ) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .stroke(Theme.border, lineWidth: 6.5)
+                Circle()
+                    .trim(from: 0, to: progress)
+                    .stroke(
+                        AngularGradient(colors: gradient, center: .center, startAngle: .degrees(-90), endAngle: .degrees(270)),
+                        style: StrokeStyle(lineWidth: 6.5, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.spring(response: 0.7, dampingFraction: 0.85), value: progress)
+
+                Text(value)
+                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Theme.textPrimary)
+                    .contentTransition(.numericText())
+            }
+            .frame(width: 54, height: 54)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(Theme.textMuted)
+
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(subtitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                }
+
+                if !denominator.isEmpty {
+                    Text("\(value) \(denominator)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .editorialCard(padding: 14)
     }
 
     // MARK: - 6 Editorial KPI Bento Cards

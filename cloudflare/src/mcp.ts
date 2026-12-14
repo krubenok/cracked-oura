@@ -231,6 +231,8 @@ function summarizeDayCompact(
   return {
     date,
     totalEvents: s.totalEvents,
+    dayStrain: s.dayStrain,
+    readiness: s.readiness,
     heartRate: s.heartRate
       ? {
           latestBpm: s.heartRate.latest,

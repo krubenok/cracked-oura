@@ -59,12 +59,25 @@ public struct RingVersion: Codable, Equatable, Sendable {
     public let mac: String
 }
 
+public struct DayStrainSummary: Codable, Equatable, Sendable {
+    public let score: Double
+    public let max: Double
+    public let level: String
+}
+
+public struct ReadinessSummary: Codable, Equatable, Sendable {
+    public let score: Int
+    public let status: String
+}
+
 public struct DaySummary: Codable, Equatable, Sendable {
     public let selectedDate: String
     public let availableDates: [String]
     public let totalEvents: Int
     public let allTimeEvents: Int?
     public let maxRingTs: Int
+    public let dayStrain: DayStrainSummary?
+    public let readiness: ReadinessSummary?
     public let heartRate: HeartRateSummary?
     public let hrvRmssd: Int?
     public let spo2Avg: Double?
@@ -89,6 +102,8 @@ public struct DaySummary: Codable, Equatable, Sendable {
         totalEvents: 0,
         allTimeEvents: 0,
         maxRingTs: 0,
+        dayStrain: nil,
+        readiness: nil,
         heartRate: nil,
         hrvRmssd: nil,
         spo2Avg: nil,

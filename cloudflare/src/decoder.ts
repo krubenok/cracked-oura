@@ -328,6 +328,58 @@ export function decodeDaySummary(
   const latestTemp = tempSeries.length > 0 ? tempSeries[tempSeries.length - 1] : null;
   const heightM = profile.heightCm / 100;
   const estDistanceMiles = Number(((totalSteps * heightM * 0.43) / 1609.344).toFixed(2));
+  const activeKcal = Math.round(activeKcalPerKg * profile.weightKg);
+  const totalKcal = Math.round(totalKcalPerKg * profile.weightKg);
+
+  // WHOOP-style logarithmic Day Strain (0.0 – 21.0) combining metabolic, vigorous & cardio load
+  const vigorousMin = highIntensitySeconds / 60;
+  let cardioLoad = 0;
+  if (allHrBpms.length > 0) {
+    const maxHrEst = Math.max(188, Math.max(...allHrBpms));
+    for (const bpm of allHrBpms) {
+      const pct = bpm / maxHrEst;
+      if (pct >= 0.90) cardioLoad += 8;
+      else if (pct >= 0.80) cardioLoad += 5;
+      else if (pct >= 0.70) cardioLoad += 2.5;
+      else if (pct >= 0.60) cardioLoad += 1.0;
+    }
+  }
+  const rawStrainLoad =
+    activeKcal * 0.45 +
+    vigorousMin * 6.5 +
+    cardioLoad * 1.2 +
+    Math.max(0, peakMet - 3.0) * 8;
+  const strainScore = rows.length > 0
+    ? Number(Math.min(21.0, Math.max(0.0, 21.0 * (Math.log1p(rawStrainLoad / 45) / Math.log1p(45)))).toFixed(1))
+    : 0.0;
+  const strainLevel =
+    strainScore >= 18 ? 'All Out'
+    : strainScore >= 14 ? 'Strenuous'
+    : strainScore >= 10 ? 'Moderate'
+    : strainScore >= 6 ? 'Light'
+    : 'Restorative';
+
+  // Daily Readiness (0 – 100) from HRV, resting HR, skin temp, and sleep
+  let readinessScore = 80;
+  if (hrvRmssd !== null) {
+    if (hrvRmssd >= 65) readinessScore += 7;
+    else if (hrvRmssd >= 45) readinessScore += 2;
+    else readinessScore -= 10;
+  }
+  if (restingHr !== null) {
+    if (restingHr <= 58) readinessScore += 5;
+    else if (restingHr <= 66) readinessScore += 1;
+    else if (restingHr >= 74) readinessScore -= 8;
+  }
+  if (latestTemp && (latestTemp.maxF >= 99.5 || latestTemp.maxF <= 80.0)) {
+    readinessScore -= 6;
+  }
+  if (sleep && sleep.durationMin > 0) {
+    if (sleep.durationMin >= 420) readinessScore += 6;
+    else if (sleep.durationMin < 330) readinessScore -= 10;
+  }
+  readinessScore = Math.max(20, Math.min(100, readinessScore));
+  const readinessStatus = readinessScore >= 82 ? 'Optimal' : (readinessScore >= 68 ? 'Good' : 'Pay Attention');
 
   return {
     selectedDate,
@@ -336,6 +388,15 @@ export function decodeDaySummary(
     allTimeEvents,
     maxRingTs,
     tagCounts,
+    dayStrain: {
+      score: strainScore,
+      max: 21.0,
+      level: strainLevel,
+    },
+    readiness: {
+      score: readinessScore,
+      status: readinessStatus,
+    },
     heartRate,
     hrvRmssd,
     spo2Avg,
@@ -351,8 +412,8 @@ export function decodeDaySummary(
     activeSeconds,
     highIntensitySeconds,
     peakMet: Number(peakMet.toFixed(1)),
-    activeKcal: Math.round(activeKcalPerKg * profile.weightKg),
-    totalKcal: Math.round(totalKcalPerKg * profile.weightKg),
+    activeKcal,
+    totalKcal,
     stateTransitions: full ? stateTransitions : stateTransitions.slice(-40),
   };
 }
