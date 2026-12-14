@@ -196,6 +196,8 @@ struct DashboardView: View {
                 denominator: "/ 21",
                 subtitle: strain?.level ?? "Restorative",
                 progress: strainProgress,
+                accent: Theme.amber,
+                accentSoft: Theme.amberSoft,
                 gradient: [Theme.amber, Theme.rose]
             )
 
@@ -205,6 +207,8 @@ struct DashboardView: View {
                 denominator: readiness != nil ? "/ 100" : "",
                 subtitle: readiness?.status ?? "Baseline",
                 progress: readinessProgress,
+                accent: Theme.emerald,
+                accentSoft: Theme.emeraldSoft,
                 gradient: [Theme.emerald, Theme.blue]
             )
         }
@@ -218,50 +222,53 @@ struct DashboardView: View {
         denominator: String,
         subtitle: String,
         progress: Double,
+        accent: Color,
+        accentSoft: Color,
         gradient: [Color]
     ) -> some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.7)
+                .foregroundStyle(Theme.textMuted)
+
             ZStack {
                 Circle()
-                    .stroke(Theme.border, lineWidth: 6.5)
+                    .stroke(Theme.border, lineWidth: 8)
                 Circle()
                     .trim(from: 0, to: progress)
                     .stroke(
-                        AngularGradient(colors: gradient, center: .center, startAngle: .degrees(-90), endAngle: .degrees(270)),
-                        style: StrokeStyle(lineWidth: 6.5, lineCap: .round)
+                        LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing),
+                        style: StrokeStyle(lineWidth: 8, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
                     .animation(.spring(response: 0.7, dampingFraction: 0.85), value: progress)
 
-                Text(value)
-                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(Theme.textPrimary)
-                    .contentTransition(.numericText())
-            }
-            .frame(width: 54, height: 54)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.6)
-                    .foregroundStyle(Theme.textMuted)
-
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(subtitle)
-                        .font(.system(size: 15, weight: .semibold))
+                VStack(spacing: 1) {
+                    Text(value)
+                        .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                }
-
-                if !denominator.isEmpty {
-                    Text("\(value) \(denominator)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Theme.textMuted)
+                        .contentTransition(.numericText())
+                    if !denominator.isEmpty {
+                        Text(denominator)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.textFaint)
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            .frame(width: 86, height: 86)
+
+            Text(subtitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(accentSoft))
         }
-        .editorialCard(padding: 14)
+        .frame(maxWidth: .infinity)
+        .editorialCard(padding: 16)
     }
 
     // MARK: - 6 Editorial KPI Bento Cards
@@ -279,13 +286,13 @@ struct DashboardView: View {
             )
 
             kpiCard(
-                label: "HRV (RMSSD)",
+                label: "HRV",
                 chip: "Recovery",
                 chipColor: Theme.blue,
                 chipBg: Theme.blueSoft,
                 value: store.summary.hrvRmssd.map { "\($0)" } ?? "—",
                 unit: "ms",
-                sub: (store.summary.hrvRmssd ?? 0) >= 50 ? "Strong balance" : "Beat variability"
+                sub: (store.summary.hrvRmssd ?? 0) >= 50 ? "RMSSD · Strong balance" : "RMSSD variability"
             )
 
             kpiCard(
