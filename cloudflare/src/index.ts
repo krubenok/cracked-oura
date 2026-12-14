@@ -11,6 +11,7 @@ interface IngestEvent {
 
 interface IngestBody {
   ringId?: string;
+  tzOffsetMin?: number;
   events?: IngestEvent[];
   status?: {
     name?: string;
@@ -40,8 +41,8 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-function utcOrOffsetDate(tzOffsetMin: number): string {
-  const d = new Date(Date.now() - tzOffsetMin * 60000);
+function utcOrOffsetDate(tzOffsetMin: number, epochMs = Date.now()): string {
+  const d = new Date(epochMs - tzOffsetMin * 60000);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
@@ -124,7 +125,8 @@ export default {
           selectedDate,
           availableDates,
           metaRes?.max_ts || 0,
-          metaRes?.total || 0
+          metaRes?.total || 0,
+          { ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null }
         );
 
         const ring = {
@@ -173,19 +175,43 @@ export default {
 
         const body = (await req.json()) as IngestBody;
         const ringId = body.ringId || '0x59';
+        const tzOffsetMin = typeof body.tzOffsetMin === 'number' ? body.tzOffsetMin : 480;
         const now = Date.now();
         let inserted = 0;
 
+        // Maintain exact hardware ring boot epoch (ms) so cross-midnight events get their true day_key
+        const existingStatus = await env.DB.prepare('SELECT ring_boot_ms FROM ring_status WHERE ring_id = ?')
+          .bind(ringId)
+          .first<{ ring_boot_ms: number | null }>();
+        let ringBootMs: number | null =
+          existingStatus?.ring_boot_ms != null && existingStatus.ring_boot_ms > 0
+            ? Number(existingStatus.ring_boot_ms)
+            : null;
+
         if (Array.isArray(body.events) && body.events.length > 0) {
+          for (const e of body.events) {
+            if (e.ringTs > 0 && Number.isFinite(e.eventTimeMs) && e.eventTimeMs > 0) {
+              const candidate = e.eventTimeMs - e.ringTs * 100;
+              // Guard against clock jump if ring ever rebooted (candidate > ringBootMs + 60s -> keep min)
+              if (ringBootMs === null || candidate < ringBootMs) {
+                ringBootMs = candidate;
+              }
+            }
+          }
+
           // Batch in chunks of 80 statements for D1
           const stmt = env.DB.prepare(
             'INSERT OR IGNORE INTO ring_events (ring_id, tag, ring_ts, event_time_ms, day_key, hex) VALUES (?, ?, ?, ?, ?, ?)'
           );
           for (let i = 0; i < body.events.length; i += 80) {
             const slice = body.events.slice(i, i + 80);
-            const batch = slice.map((e) =>
-              stmt.bind(ringId, e.tag, e.ringTs, e.eventTimeMs, e.dayKey, e.hex.toLowerCase())
-            );
+            const batch = slice.map((e) => {
+              const trueMs = ringBootMs !== null && e.ringTs > 0 ? ringBootMs + e.ringTs * 100 : e.eventTimeMs;
+              const trueDayKey = ringBootMs !== null && e.ringTs > 0
+                ? utcOrOffsetDate(tzOffsetMin, trueMs)
+                : e.dayKey;
+              return stmt.bind(ringId, e.tag, e.ringTs, e.eventTimeMs, trueDayKey, e.hex.toLowerCase());
+            });
             const results = await env.DB.batch(batch);
             for (const r of results) {
               inserted += r.meta?.changes || 0;
@@ -193,11 +219,11 @@ export default {
           }
         }
 
-        if (body.status) {
-          const s = body.status;
+        if (body.status || ringBootMs !== null) {
+          const s = body.status || {};
           await env.DB.prepare(
-            `INSERT INTO ring_status (ring_id, name, firmware, api_version, bootloader, bt_stack, mac, battery_level, charge_state, on_charger, fully_charged, rssi, last_sync_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO ring_status (ring_id, name, firmware, api_version, bootloader, bt_stack, mac, battery_level, charge_state, on_charger, fully_charged, rssi, last_sync_at, updated_at, ring_boot_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(ring_id) DO UPDATE SET
                name = COALESCE(excluded.name, ring_status.name),
                firmware = COALESCE(excluded.firmware, ring_status.firmware),
@@ -211,7 +237,8 @@ export default {
                fully_charged = COALESCE(excluded.fully_charged, ring_status.fully_charged),
                rssi = COALESCE(excluded.rssi, ring_status.rssi),
                last_sync_at = excluded.last_sync_at,
-               updated_at = excluded.updated_at`
+               updated_at = excluded.updated_at,
+               ring_boot_ms = COALESCE(excluded.ring_boot_ms, ring_status.ring_boot_ms)`
           )
             .bind(
               ringId,
@@ -227,7 +254,8 @@ export default {
               s.fullyCharged ? 1 : 0,
               s.rssi ?? null,
               now,
-              now
+              now,
+              ringBootMs
             )
             .run();
         }

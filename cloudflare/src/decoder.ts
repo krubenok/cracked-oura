@@ -44,7 +44,7 @@ export function decodeDaySummary(
   availableDates: string[],
   maxRingTs: number,
   allTimeEvents: number,
-  options?: { fullSeries?: boolean }
+  options?: { fullSeries?: boolean; ringBootMs?: number | null }
 ) {
   const tagCounts: Record<string, number> = {};
   const tempSeries: Array<{ ringTs: number; ts: number; t1: number; t2: number; t3: number; maxC: number; maxF: number }> = [];
@@ -79,7 +79,10 @@ export function decodeDaySummary(
   // Reconstruct true hardware-clock occurrence timestamps from ring_ts (100ms decisecond ticks).
   // event_time_ms is the BLE sync arrival time (>= true occurrence time), so the minimum
   // (event_time_ms - ring_ts * 100) across valid rows anchors the exact ring boot epoch.
-  let ringBootMs: number | null = null;
+  let ringBootMs: number | null =
+    typeof options?.ringBootMs === 'number' && Number.isFinite(options.ringBootMs) && options.ringBootMs > 0
+      ? options.ringBootMs
+      : null;
   for (const r of rows) {
     if (r.ring_ts > 0 && Number.isFinite(r.event_time_ms) && r.event_time_ms > 0) {
       const candidate = r.event_time_ms - r.ring_ts * 100;
@@ -88,6 +91,8 @@ export function decodeDaySummary(
       }
     }
   }
+
+  const stateTransitions: Array<{ ringTs: number; ts: number; text: string }> = [];
 
   for (const row of rows) {
     tagCounts[row.tag] = (tagCounts[row.tag] || 0) + 1;
@@ -99,7 +104,17 @@ export function decodeDaySummary(
       ? ringBootMs + row.ring_ts * 100
       : row.event_time_ms;
 
-    if ((tag === 0x46 || tag === 0x69 || tag === 0x75) && payload.length >= 6) {
+    if (tag === 0x45 && payload.length >= 2) {
+      // ASCII state-transition events (e.g. "chg. stopped", "hr enable", "orientation")
+      const ascii = Array.from(payload.subarray(1))
+        .filter((b) => b >= 32 && b <= 126)
+        .map((b) => String.fromCharCode(b))
+        .join('')
+        .trim();
+      if (ascii.length > 0) {
+        stateTransitions.push({ ringTs: row.ring_ts, ts: eventMs, text: ascii });
+      }
+    } else if ((tag === 0x46 || tag === 0x69 || tag === 0x75) && payload.length >= 6) {
       const t1 = readUInt16LE(payload, 0) / 100;
       const t2 = readUInt16LE(payload, 2) / 100;
       const t3 = readUInt16LE(payload, 4) / 100;
@@ -338,5 +353,6 @@ export function decodeDaySummary(
     peakMet: Number(peakMet.toFixed(1)),
     activeKcal: Math.round(activeKcalPerKg * profile.weightKg),
     totalKcal: Math.round(totalKcalPerKg * profile.weightKg),
+    stateTransitions: full ? stateTransitions : stateTransitions.slice(-40),
   };
 }

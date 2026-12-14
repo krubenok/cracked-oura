@@ -244,11 +244,18 @@ public struct IngestStatusPayload: Codable, Equatable, Sendable {
 
 public struct IngestRequest: Codable, Equatable, Sendable {
     public let ringId: String
+    public let tzOffsetMin: Int
     public let events: [IngestEventPayload]
     public let status: IngestStatusPayload?
 
-    public init(ringId: String = "0x59", events: [IngestEventPayload], status: IngestStatusPayload?) {
+    public init(
+        ringId: String = "0x59",
+        tzOffsetMin: Int = -(TimeZone.current.secondsFromGMT() / 60),
+        events: [IngestEventPayload],
+        status: IngestStatusPayload?
+    ) {
         self.ringId = ringId
+        self.tzOffsetMin = tzOffsetMin
         self.events = events
         self.status = status
     }

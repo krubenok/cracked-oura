@@ -286,6 +286,49 @@
       color: #ffffff;
     }
 
+    /* Rich floating chart hover popover */
+    .chart-tooltip {
+      position: fixed;
+      z-index: 50;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 12px;
+      line-height: 1.4;
+      box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.35);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      opacity: 0;
+      transform: translate(-50%, -100%) translateY(-10px);
+      transition: opacity 0.12s ease, transform 0.12s ease;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .chart-tooltip.visible {
+      opacity: 1;
+      transform: translate(-50%, -100%) translateY(-14px);
+    }
+    .chart-tooltip .tt-time {
+      font-size: 10.5px;
+      color: #94a3b8;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      margin-bottom: 2px;
+    }
+    .chart-tooltip .tt-main {
+      font-size: 13px;
+      font-weight: 650;
+      color: #ffffff;
+    }
+    .chart-tooltip .tt-sub {
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-top: 1px;
+    }
+    .chart-hit { cursor: crosshair; }
+
     .sleep-bar {
       height: 10px;
       border-radius: 999px;
@@ -619,11 +662,33 @@
     </section>
   </div>
 
+  <div id="chartTooltip" class="chart-tooltip" role="tooltip" aria-hidden="true"></div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     let latestSnap = null;
     let selectedDate = null; // null means follow today live
     let bucketMinutes = 10;
+
+    // Delegated instant hover popover for all chart hit targets
+    const tooltipEl = $('chartTooltip');
+    document.addEventListener('pointermove', (e) => {
+      const hit = e.target && e.target.closest ? e.target.closest('.chart-hit') : null;
+      if (!hit) {
+        tooltipEl.classList.remove('visible');
+        return;
+      }
+      const time = hit.getAttribute('data-tt-time') || '';
+      const main = hit.getAttribute('data-tt-main') || '';
+      const sub = hit.getAttribute('data-tt-sub') || '';
+      tooltipEl.innerHTML = `<div class="tt-time">${time}</div><div class="tt-main">${main}</div>${sub ? `<div class="tt-sub">${sub}</div>` : ''}`;
+      const x = Math.max(90, Math.min(window.innerWidth - 90, e.clientX));
+      const y = Math.max(70, e.clientY);
+      tooltipEl.style.left = `${x}px`;
+      tooltipEl.style.top = `${y}px`;
+      tooltipEl.classList.add('visible');
+    });
+    document.addEventListener('pointerleave', () => tooltipEl.classList.remove('visible'));
 
     document.querySelectorAll('.bucket-toggle button').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -795,13 +860,16 @@
         ? `M ${pts.map((pt) => `${pt.x.toFixed(1)},${pt.yMax.toFixed(1)}`).join(' L ')} L ${[...pts].reverse().map((pt) => `${pt.x.toFixed(1)},${pt.yMin.toFixed(1)}`).join(' L ')} Z`
         : '';
 
-      // Vertical range whiskers inside each bucket + crisp average dot
+      // Vertical range whiskers inside each bucket + crisp average dot + full-height hover column
+      const hitW = Math.max(10, chartW / Math.max(1, pts.length));
       const markers = pts.map((pt) => {
-        const tip = `${pt.b.label} · Avg ${pt.b.avg} bpm · Range ${pt.b.min}–${pt.b.max} bpm (${pt.b.beats} beats)`;
         const whisker = pt.b.max > pt.b.min
           ? `<line x1="${pt.x.toFixed(1)}" y1="${pt.yMax.toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${pt.yMin.toFixed(1)}" stroke="#fb7185" stroke-width="2" stroke-linecap="round" opacity="0.55" />`
           : '';
-        return `<g>${whisker}<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="#ffffff" stroke="#e11d48" stroke-width="2"><title>${tip}</title></circle></g>`;
+        return `<g>${whisker}<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="#ffffff" stroke="#e11d48" stroke-width="2" />
+          <rect class="chart-hit" x="${(pt.x - hitW / 2).toFixed(1)}" y="${padTop}" width="${hitW.toFixed(1)}" height="${chartH}" fill="transparent"
+                data-tt-time="${pt.b.label}" data-tt-main="${pt.b.avg} bpm avg" data-tt-sub="Range ${pt.b.min}–${pt.b.max} bpm · ${pt.b.beats} beats" />
+        </g>`;
       }).join('');
 
       const xLabels = buildTimeAxisTicks(tMin, tMax, padLeft, chartW, padTop, chartH, 5);
@@ -889,11 +957,11 @@
         const peakColor = isVigorous ? '#f59e0b' : (isWalking ? '#10b981' : '#cbd5e1');
         const avgColor = isVigorous ? '#d97706' : (isWalking ? '#059669' : '#94a3b8');
         const tier = isVigorous ? 'Vigorous / Sprint' : (isWalking ? 'Walking / Active' : 'Resting / Light');
-        const tip = `${b.label} · ${tier} · Peak ${b.peakMet.toFixed(1)} MET · Avg ${b.avgMet.toFixed(1)} MET · ~${b.steps} steps`;
         return `<g>
           <rect x="${x.toFixed(1)}" y="${yPeak.toFixed(1)}" width="${barW.toFixed(1)}" height="${peakH.toFixed(1)}" rx="3.5" fill="${peakColor}" fill-opacity="0.38" />
           <rect x="${x.toFixed(1)}" y="${yAvg.toFixed(1)}" width="${barW.toFixed(1)}" height="${avgH.toFixed(1)}" rx="3.5" fill="${avgColor}" />
-          <rect x="${x.toFixed(1)}" y="${yPeak.toFixed(1)}" width="${barW.toFixed(1)}" height="${peakH.toFixed(1)}" rx="3.5" fill="transparent"><title>${tip}</title></rect>
+          <rect class="chart-hit" x="${(slotCenter - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${chartH}" fill="transparent"
+                data-tt-time="${b.label}" data-tt-main="${tier} · ${b.peakMet.toFixed(1)} MET peak" data-tt-sub="Avg ${b.avgMet.toFixed(1)} MET · ~${b.steps} steps" />
         </g>`;
       }).join('');
 
@@ -974,8 +1042,12 @@
         ? `M ${pts.map((pt) => `${pt.x.toFixed(1)},${pt.yMax.toFixed(1)}`).join(' L ')} L ${[...pts].reverse().map((pt) => `${pt.x.toFixed(1)},${pt.yMin.toFixed(1)}`).join(' L ')} Z`
         : '';
 
+      const hitW = Math.max(10, chartW / Math.max(1, pts.length));
       const dots = pts.map((pt) =>
-        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="#ffffff" stroke="#0284c7" stroke-width="2"><title>${pt.b.label} · Avg ${pt.b.avgF.toFixed(1)}°F (Range ${pt.b.minF.toFixed(1)}–${pt.b.maxF.toFixed(1)}°F · ${pt.b.count} readings)</title></circle>`
+        `<g><circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="#ffffff" stroke="#0284c7" stroke-width="2" />
+          <rect class="chart-hit" x="${(pt.x - hitW / 2).toFixed(1)}" y="${padTop}" width="${hitW.toFixed(1)}" height="${chartH}" fill="transparent"
+                data-tt-time="${pt.b.label}" data-tt-main="${pt.b.avgF.toFixed(1)}°F avg" data-tt-sub="Range ${pt.b.minF.toFixed(1)}–${pt.b.maxF.toFixed(1)}°F · ${pt.b.count} readings" />
+        </g>`
       ).join('');
 
       const xLabels = buildTimeAxisTicks(tMin, tMax, padLeft, chartW, padTop, chartH, 5);

@@ -121,9 +121,15 @@ async function loadRingAndProfile(env: Env, ringId = '0x59') {
     lastSyncAgoMinutes: lastSyncAt ? Math.round((Date.now() - lastSyncAt) / 60000) : null,
   };
 
+  const ringBootMs =
+    statusRow?.ring_boot_ms != null && Number(statusRow.ring_boot_ms) > 0
+      ? Number(statusRow.ring_boot_ms)
+      : null;
+
   return {
     profile,
     ring,
+    ringBootMs,
     dateCounts: dates,
     availableDates: dates.map((d) => d.day_key),
     maxRingTs: metaRes?.max_ts || 0,
@@ -148,7 +154,7 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59') {
     base.availableDates,
     base.maxRingTs,
     base.allTimeEvents,
-    { fullSeries: true }
+    { fullSeries: true, ringBootMs: base.ringBootMs }
   );
 
   return { ...base, summary };
@@ -495,6 +501,142 @@ const MCP_TOOLS = [
       properties: {},
     },
   },
+  {
+    name: 'get_readiness_and_recovery',
+    description:
+      'Compute a transparent 0-100 readiness & recovery breakdown comparing today (or a given date) against rolling baselines (resting HR, HRV RMSSD, skin temperature deviation) plus prior-day strain (active kcal, vigorous minutes, peak MET). Ideal for deciding push vs. recovery days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {
+          type: 'string',
+          description: 'Target date in YYYY-MM-DD format. Defaults to today.',
+        },
+        baseline_days: {
+          type: 'integer',
+          description: 'Number of trailing days for baseline comparison (3-30, default 14).',
+          default: 14,
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
+    },
+  },
+  {
+    name: 'get_daytime_stress_and_zones',
+    description:
+      'Analyze cardiovascular HR Zones (Z1-Z5) and Daytime Autonomic State (Restorative / Relaxed / Engaged / Stressed) across time blocks using optical PPG heart rate and resting HR baseline.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {
+          type: 'string',
+          description: 'Date in YYYY-MM-DD format. Defaults to today.',
+        },
+        max_hr: {
+          type: 'integer',
+          description: 'Optional athlete max heart rate for zone boundaries (defaults to max(188, observed day peak)).',
+        },
+        bucket_minutes: {
+          type: 'integer',
+          description: 'Time block size in minutes for the autonomic stress timeline (5-60, default 15).',
+          default: 15,
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
+    },
+  },
+  {
+    name: 'log_tag',
+    description:
+      'Write a timestamped annotation or habit tag to Cloudflare D1 (e.g., "Rowing 5x500m", "Sauna", "Cold Plunge", "Late Dinner", "Caffeine", "Alcohol") so agents can correlate lifestyle events with HRV, resting HR, and sleep.',
+    inputSchema: {
+      type: 'object',
+      required: ['label'],
+      properties: {
+        label: {
+          type: 'string',
+          description: 'Short label for the event (e.g. "Rowing intervals", "Sauna 20m", "Late meal").',
+        },
+        category: {
+          type: 'string',
+          description: 'Category such as workout, recovery, nutrition, sleep, stress, supplement, or general.',
+          default: 'general',
+        },
+        date: {
+          type: 'string',
+          description: 'Date in YYYY-MM-DD format. Defaults to today.',
+        },
+        time: {
+          type: 'string',
+          description: 'Optional local time ("HH:MM", "HH:MM:SS", or ISO-8601). Defaults to now.',
+        },
+        notes: {
+          type: 'string',
+          description: 'Optional free-form notes or context.',
+        },
+        source: {
+          type: 'string',
+          description: 'Tag source identifier (e.g. "grok-bot", "user", "mcp").',
+          default: 'mcp',
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
+    },
+  },
+  {
+    name: 'list_tags',
+    description:
+      'List stored user/agent annotations from Cloudflare D1 for a specific date, trailing N days, or category.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {
+          type: 'string',
+          description: 'Optional specific date (YYYY-MM-DD).',
+        },
+        days: {
+          type: 'integer',
+          description: 'If date is omitted, return tags from the last N days (1-90, default 14).',
+          default: 14,
+        },
+        category: {
+          type: 'string',
+          description: 'Optional category filter.',
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
+    },
+  },
+  {
+    name: 'delete_tag',
+    description: 'Delete a previously logged tag by its numeric id.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: {
+          type: 'integer',
+          description: 'Numeric tag ID returned by log_tag or list_tags.',
+        },
+      },
+    },
+  },
 ];
 
 const MCP_RESOURCES = [
@@ -772,12 +914,281 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       return loadMultiDayTrends(env, days, tzOffsetMin);
     }
 
+    case 'get_readiness_and_recovery': {
+      const baselineDays = Math.max(3, Math.min(30, Number(args.baseline_days ?? 14)));
+      const [{ ring, summary }, trends] = await Promise.all([
+        loadDaySummary(env, date),
+        loadMultiDayTrends(env, baselineDays, tzOffsetMin),
+      ]);
+
+      const priorDays = trends.daily.filter((d) => d.date < date && d.totalEvents > 0);
+      const baselinePool = priorDays.length > 0 ? priorDays : trends.daily.filter((d) => d.totalEvents > 0);
+      const mean = (vals: number[]) =>
+        vals.length > 0 ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : null;
+
+      const baseRhr = mean(baselinePool.map((d) => d.heartRate?.restingBpm).filter((v): v is number => v != null));
+      const baseHrv = mean(baselinePool.map((d) => d.hrvRmssdMs).filter((v): v is number => v != null));
+      const baseTempF = mean(baselinePool.map((d) => d.skinTemperature?.latestF).filter((v): v is number => v != null));
+
+      const todayRhr = summary.heartRate?.resting ?? null;
+      const todayHrv = summary.hrvRmssd ?? null;
+      const todayTempF = summary.latestTemp ? Number(summary.latestTemp.maxF.toFixed(1)) : null;
+      const priorDay = priorDays.length > 0 ? priorDays[priorDays.length - 1] : null;
+
+      // Transparent heuristic score (0-100) starting from 80 baseline
+      let score = 80;
+      const factors: Record<string, unknown> = {};
+
+      if (todayHrv !== null && baseHrv !== null) {
+        const deltaPct = Number((((todayHrv - baseHrv) / Math.max(1, baseHrv)) * 100).toFixed(1));
+        const pts = Math.max(-18, Math.min(12, Math.round(deltaPct * 0.6)));
+        score += pts;
+        factors.hrv = { currentMs: todayHrv, baselineMs: baseHrv, deltaPct, scoreImpact: pts };
+      } else {
+        factors.hrv = { currentMs: todayHrv, baselineMs: baseHrv, note: 'Building baseline' };
+      }
+
+      if (todayRhr !== null && baseRhr !== null) {
+        const deltaBpm = Number((todayRhr - baseRhr).toFixed(1));
+        const pts = Math.max(-15, Math.min(10, Math.round(-deltaBpm * 2)));
+        score += pts;
+        factors.restingHeartRate = { currentBpm: todayRhr, baselineBpm: baseRhr, deltaBpm, scoreImpact: pts };
+      } else {
+        factors.restingHeartRate = { currentBpm: todayRhr, baselineBpm: baseRhr };
+      }
+
+      if (todayTempF !== null && baseTempF !== null) {
+        const deltaF = Number((todayTempF - baseTempF).toFixed(2));
+        const pts = Math.abs(deltaF) >= 1.5 ? -12 : (Math.abs(deltaF) >= 0.8 ? -5 : 2);
+        score += pts;
+        factors.skinTemperature = { currentF: todayTempF, baselineF: baseTempF, deltaF, scoreImpact: pts };
+      } else {
+        factors.skinTemperature = { currentF: todayTempF, baselineF: baseTempF };
+      }
+
+      if (priorDay) {
+        const strainPenalty = priorDay.activeKcal > 900 ? -8 : (priorDay.activeKcal > 600 ? -4 : 0);
+        score += strainPenalty;
+        factors.priorDayStrain = {
+          date: priorDay.date,
+          activeKcal: priorDay.activeKcal,
+          vigorousMinutes: priorDay.vigorousMinutes,
+          peakMet: priorDay.peakMet,
+          scoreImpact: strainPenalty,
+        };
+      }
+
+      score = Math.max(20, Math.min(100, score));
+      const status = score >= 82 ? 'Optimal' : (score >= 68 ? 'Good' : 'Pay Attention');
+
+      return {
+        date,
+        readinessScore: score,
+        status,
+        baselineDaysAvailable: baselinePool.length,
+        ringBatteryLevel: ring.batteryLevel,
+        factors,
+        sleep: summary.sleep,
+      };
+    }
+
+    case 'get_daytime_stress_and_zones': {
+      const bucketMinutes = Math.max(5, Math.min(60, Number(args.bucket_minutes ?? 15)));
+      const { summary } = await loadDaySummary(env, date);
+      const series = summary.heartRate?.series || [];
+      const restingBpm = summary.heartRate?.resting ?? 62;
+      const observedPeak = summary.heartRate?.max ?? 160;
+      const maxHr = typeof args.max_hr === 'number' && args.max_hr >= 140 ? args.max_hr : Math.max(188, observedPeak);
+
+      const zoneBounds = [
+        { zone: 'Z1 Recovery', minPct: 0, maxPct: 0.60, minBpm: 0, maxBpm: Math.round(maxHr * 0.60), readings: 0 },
+        { zone: 'Z2 Aerobic', minPct: 0.60, maxPct: 0.70, minBpm: Math.round(maxHr * 0.60), maxBpm: Math.round(maxHr * 0.70), readings: 0 },
+        { zone: 'Z3 Tempo', minPct: 0.70, maxPct: 0.80, minBpm: Math.round(maxHr * 0.70), maxBpm: Math.round(maxHr * 0.80), readings: 0 },
+        { zone: 'Z4 Threshold', minPct: 0.80, maxPct: 0.90, minBpm: Math.round(maxHr * 0.80), maxBpm: Math.round(maxHr * 0.90), readings: 0 },
+        { zone: 'Z5 VO2 Max', minPct: 0.90, maxPct: 1.50, minBpm: Math.round(maxHr * 0.90), maxBpm: 250, readings: 0 },
+      ];
+
+      for (const pt of series) {
+        const z = zoneBounds.find((zb) => pt.bpm >= zb.minBpm && pt.bpm < zb.maxBpm) || zoneBounds[zoneBounds.length - 1];
+        z.readings += 1;
+      }
+
+      // Build autonomic state timeline in bucket_minutes windows
+      const bucketMs = bucketMinutes * 60000;
+      const hrMap = new Map<number, typeof series>();
+      for (const pt of series) {
+        const key = Math.floor(pt.ts / bucketMs) * bucketMs;
+        const arr = hrMap.get(key) || [];
+        arr.push(pt);
+        hrMap.set(key, arr);
+      }
+
+      const motionMap = new Map<number, number>();
+      for (const m of summary.motionEvents) {
+        const key = Math.floor(m.ts / bucketMs) * bucketMs;
+        motionMap.set(key, Math.max(motionMap.get(key) ?? 1.0, m.estMet));
+      }
+
+      const stateCounts = { Restorative: 0, Relaxed: 0, Engaged: 0, Stressed: 0 };
+      const timeline = Array.from(hrMap.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([start, pts]) => {
+          const avgBpm = Math.round(pts.reduce((s, p) => s + p.bpm, 0) / pts.length);
+          const peakBpm = Math.max(...pts.map((p) => p.max));
+          const peakMet = Number((motionMap.get(start) ?? 1.0).toFixed(1));
+          const aboveRest = avgBpm - restingBpm;
+
+          let state: keyof typeof stateCounts;
+          if (aboveRest <= 5 && peakMet < 2.0) {
+            state = 'Restorative';
+          } else if (aboveRest <= 14 && peakMet < 2.8) {
+            state = 'Relaxed';
+          } else if (peakMet >= 3.0 || aboveRest <= 26) {
+            state = 'Engaged';
+          } else {
+            state = 'Stressed';
+          }
+          stateCounts[state] += 1;
+
+          return {
+            windowStart: formatLocalTime(start, tzOffsetMin),
+            windowEnd: formatLocalTime(start + bucketMs, tzOffsetMin),
+            avgBpm,
+            peakBpm,
+            peakMet,
+            state,
+          };
+        });
+
+      const totalReadings = Math.max(1, series.length);
+      return {
+        date,
+        restingBpm,
+        maxHrAssumed: maxHr,
+        hrvRmssdMs: summary.hrvRmssd,
+        cardioZones: zoneBounds.map((z) => ({
+          zone: z.zone,
+          bpmRange: `${z.minBpm}-${z.maxBpm}`,
+          readings: z.readings,
+          sharePct: Number(((z.readings / totalReadings) * 100).toFixed(1)),
+        })),
+        autonomicSummaryMinutes: {
+          restorative: stateCounts.Restorative * bucketMinutes,
+          relaxed: stateCounts.Relaxed * bucketMinutes,
+          engaged: stateCounts.Engaged * bucketMinutes,
+          stressed: stateCounts.Stressed * bucketMinutes,
+        },
+        bucketMinutes,
+        timeline,
+      };
+    }
+
+    case 'log_tag': {
+      const label = typeof args.label === 'string' ? args.label.trim() : '';
+      if (!label) throw new Error('label is required');
+      const category = typeof args.category === 'string' && args.category.trim() ? args.category.trim().toLowerCase() : 'general';
+      const notes = typeof args.notes === 'string' ? args.notes.trim() : null;
+      const source = typeof args.source === 'string' && args.source.trim() ? args.source.trim() : 'mcp';
+      const parsedTime = parseLocalTimeFilter(args.time, date, tzOffsetMin);
+      const eventTimeMs = parsedTime ?? Date.now();
+      const dayKey = typeof args.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date)
+        ? args.date
+        : offsetDateString(tzOffsetMin, 0);
+      const createdAt = Date.now();
+
+      const res = await env.DB.prepare(
+        'INSERT INTO user_tags (day_key, event_time_ms, label, category, notes, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+        .bind(dayKey, eventTimeMs, label, category, notes, source, createdAt)
+        .run();
+
+      return {
+        ok: true,
+        id: res.meta?.last_row_id ?? null,
+        dayKey,
+        time: formatLocalTime(eventTimeMs, tzOffsetMin),
+        label,
+        category,
+        notes,
+        source,
+      };
+    }
+
+    case 'list_tags': {
+      const days = Math.max(1, Math.min(90, Number(args.days ?? 14)));
+      const category = typeof args.category === 'string' && args.category.trim() ? args.category.trim().toLowerCase() : null;
+      const specificDate = typeof args.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : null;
+
+      let sql = 'SELECT id, day_key, event_time_ms, label, category, notes, source, created_at FROM user_tags WHERE ';
+      const binds: Array<string | number> = [];
+
+      if (specificDate) {
+        sql += 'day_key = ?';
+        binds.push(specificDate);
+      } else {
+        const minDate = offsetDateString(tzOffsetMin, days - 1);
+        sql += 'day_key >= ?';
+        binds.push(minDate);
+      }
+      if (category) {
+        sql += ' AND category = ?';
+        binds.push(category);
+      }
+      sql += ' ORDER BY event_time_ms DESC LIMIT 200';
+
+      const rows = await env.DB.prepare(sql)
+        .bind(...binds)
+        .all<{
+          id: number;
+          day_key: string;
+          event_time_ms: number;
+          label: string;
+          category: string;
+          notes: string | null;
+          source: string;
+          created_at: number;
+        }>();
+
+      return {
+        count: (rows.results || []).length,
+        tags: (rows.results || []).map((t) => ({
+          id: t.id,
+          date: t.day_key,
+          time: formatLocalTime(t.event_time_ms, tzOffsetMin),
+          label: t.label,
+          category: t.category,
+          notes: t.notes,
+          source: t.source,
+        })),
+      };
+    }
+
+    case 'delete_tag': {
+      const id = Number(args.id);
+      if (!Number.isInteger(id) || id <= 0) throw new Error('Valid numeric id is required');
+      const res = await env.DB.prepare('DELETE FROM user_tags WHERE id = ?').bind(id).run();
+      return { ok: true, deleted: (res.meta?.changes || 0) > 0, id };
+    }
+
     case 'get_fitness_context_brief': {
       const days = Number(args.days ?? 7);
       const today = offsetDateString(tzOffsetMin, 0);
-      const [{ profile, ring, summary }, trends] = await Promise.all([
+      const [{ profile, ring, summary }, trends, tagsRes] = await Promise.all([
         loadDaySummary(env, today),
         loadMultiDayTrends(env, days, tzOffsetMin),
+        env.DB.prepare(
+          'SELECT id, day_key, event_time_ms, label, category, notes, source FROM user_tags WHERE day_key >= ? ORDER BY event_time_ms DESC LIMIT 20'
+        )
+          .bind(offsetDateString(tzOffsetMin, days - 1))
+          .all<{
+            id: number;
+            day_key: string;
+            event_time_ms: number;
+            label: string;
+            category: string;
+            notes: string | null;
+            source: string;
+          }>(),
       ]);
 
       const peakHrPoints = (summary.heartRate?.series || [])
@@ -791,6 +1202,14 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
         ring,
         today: summarizeDayCompact(today, summary, tzOffsetMin),
         recentHighHrIntervals: peakHrPoints,
+        recentTags: (tagsRes.results || []).map((t) => ({
+          id: t.id,
+          date: t.day_key,
+          time: formatLocalTime(t.event_time_ms, tzOffsetMin),
+          label: t.label,
+          category: t.category,
+          notes: t.notes,
+        })),
         multiDayAverages: trends.averages,
         daysTracked: trends.daysWithData,
       };
