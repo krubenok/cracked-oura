@@ -43,7 +43,8 @@ export function decodeDaySummary(
   selectedDate: string,
   availableDates: string[],
   maxRingTs: number,
-  allTimeEvents: number
+  allTimeEvents: number,
+  options?: { fullSeries?: boolean }
 ) {
   const tagCounts: Record<string, number> = {};
   const tempSeries: Array<{ ringTs: number; ts: number; t1: number; t2: number; t3: number; maxC: number; maxF: number }> = [];
@@ -264,6 +265,7 @@ export function decodeDaySummary(
     restingHr = sorted[Math.floor(sorted.length * 0.15)];
   }
 
+  const full = Boolean(options?.fullSeries);
   const heartRate = allHrBpms.length > 0
     ? {
         latest: allHrBpms[allHrBpms.length - 1],
@@ -272,7 +274,7 @@ export function decodeDaySummary(
         min: Math.min(...allHrBpms),
         max: Math.max(...allHrBpms),
         beatCount: allHrBpms.length,
-        series: hrSeries.slice(-160),
+        series: full ? hrSeries : hrSeries.slice(-160),
       }
     : null;
 
@@ -309,10 +311,10 @@ export function decodeDaySummary(
     breathAvg,
     sleep,
     latestTemp,
-    tempSeries: tempSeries.slice(-160),
+    tempSeries: full ? tempSeries : tempSeries.slice(-160),
     motionCount: motionEvents.length,
-    motionEvents: motionEvents.slice(-240),
-    activityMets: activityMets.slice(-120),
+    motionEvents: full ? motionEvents : motionEvents.slice(-240),
+    activityMets: full ? activityMets : activityMets.slice(-120),
     totalSteps,
     estDistanceMiles,
     activeSeconds,

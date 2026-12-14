@@ -147,10 +147,74 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59') {
     date,
     base.availableDates,
     base.maxRingTs,
-    base.allTimeEvents
+    base.allTimeEvents,
+    { fullSeries: true }
   );
 
   return { ...base, summary };
+}
+
+function parseLocalTimeFilter(input: unknown, date: string, tzOffsetMin: number): number | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Match HH:MM or HH:MM:SS (interpreted on `date` in tzOffsetMin)
+  const hm = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (hm) {
+    const [y, mo, da] = date.split('-').map(Number);
+    const h = Number(hm[1]);
+    const mi = Number(hm[2]);
+    const s = hm[3] ? Number(hm[3]) : 0;
+    return Date.UTC(y, mo - 1, da, h, mi, s) + tzOffsetMin * 60000;
+  }
+
+  // Match YYYY-MM-DD HH:MM(:SS) or YYYY-MM-DDTHH:MM(:SS) without explicit timezone
+  const dt = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (dt) {
+    return Date.UTC(
+      Number(dt[1]),
+      Number(dt[2]) - 1,
+      Number(dt[3]),
+      Number(dt[4]),
+      Number(dt[5]),
+      dt[6] ? Number(dt[6]) : 0
+    ) + tzOffsetMin * 60000;
+  }
+
+  // Fallback: full ISO-8601 with timezone (e.g. Z or -08:00)
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function filterByTimeRange<T extends { ts: number }>(
+  items: T[],
+  startMs: number | null,
+  endMs: number | null
+): T[] {
+  return items.filter((item) => {
+    if (startMs !== null && item.ts < startMs) return false;
+    if (endMs !== null && item.ts > endMs) return false;
+    return true;
+  });
+}
+
+function paginate<T>(items: T[], offset: number, limit: number) {
+  const safeOffset = Math.max(0, Math.floor(offset || 0));
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit || 200)));
+  const slice = items.slice(safeOffset, safeOffset + safeLimit);
+  const nextOffset = safeOffset + slice.length;
+  return {
+    items: slice,
+    pagination: {
+      totalMatching: items.length,
+      offset: safeOffset,
+      limit: safeLimit,
+      returned: slice.length,
+      hasMore: nextOffset < items.length,
+      nextOffset: nextOffset < items.length ? nextOffset : null,
+    },
+  };
 }
 
 function summarizeDayCompact(
@@ -282,7 +346,7 @@ const MCP_TOOLS = [
   {
     name: 'get_heart_rate_timeline',
     description:
-      'Get time-series optical PPG heart rate readings for a day (timestamp, avg BPM, min/max BPM, beat count) along with resting/avg/peak HR and HRV RMSSD. Use to inspect workouts, cardiovascular peaks, stress, or recovery.',
+      'Get full-day optical PPG heart rate readings (no tail cap) with optional time-range filtering (start_time/end_time), pagination (offset/limit), and optional time-window bucketing (bucket_minutes). Use to inspect specific workouts, sprint peaks, rowing intervals, or recovery.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -290,10 +354,27 @@ const MCP_TOOLS = [
           type: 'string',
           description: 'Date in YYYY-MM-DD format. Defaults to today.',
         },
+        start_time: {
+          type: 'string',
+          description: 'Optional start time filter in local time: "HH:MM", "HH:MM:SS", "YYYY-MM-DD HH:MM", or ISO-8601.',
+        },
+        end_time: {
+          type: 'string',
+          description: 'Optional end time filter in local time: "HH:MM", "HH:MM:SS", "YYYY-MM-DD HH:MM", or ISO-8601.',
+        },
+        bucket_minutes: {
+          type: 'integer',
+          description: 'Optional aggregation window in minutes (e.g., 1, 5, 10). Omit or 0 for raw readings.',
+        },
+        offset: {
+          type: 'integer',
+          description: 'Pagination offset into matching readings (default 0, chronological order).',
+          default: 0,
+        },
         limit: {
           type: 'integer',
-          description: 'Maximum number of recent timeline points to return (1-160, default 80).',
-          default: 80,
+          description: 'Maximum number of readings/buckets to return (1-1000, default 200).',
+          default: 200,
         },
         tz_offset_min: {
           type: 'integer',
@@ -306,7 +387,7 @@ const MCP_TOOLS = [
   {
     name: 'get_activity_and_effort',
     description:
-      'Get detailed 30-second movement & effort intensity windows, recorded MET levels, and detected high-effort workout intervals (sprints, rowing, Zone 3-5 bursts) for a day.',
+      'Get full-day 30-second movement & effort intensity windows (no tail cap), recorded MET levels, and detected high-effort workout intervals. Supports start_time/end_time filtering, min_met filtering, offset/limit pagination, and optional bucket_minutes aggregation.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -314,10 +395,32 @@ const MCP_TOOLS = [
           type: 'string',
           description: 'Date in YYYY-MM-DD format. Defaults to today.',
         },
+        start_time: {
+          type: 'string',
+          description: 'Optional start time filter in local time: "HH:MM", "HH:MM:SS", "YYYY-MM-DD HH:MM", or ISO-8601.',
+        },
+        end_time: {
+          type: 'string',
+          description: 'Optional end time filter in local time: "HH:MM", "HH:MM:SS", "YYYY-MM-DD HH:MM", or ISO-8601.',
+        },
         min_met: {
           type: 'number',
-          description: 'Optional minimum MET filter for motion windows (e.g., 3.0 for moderate+ or 6.0 for vigorous).',
+          description: 'Optional minimum MET filter for motion windows (e.g., 3.0 for moderate+ or 5.0 for vigorous).',
           default: 0,
+        },
+        bucket_minutes: {
+          type: 'integer',
+          description: 'Optional aggregation window in minutes (e.g., 1, 5, 10) for motion windows. Omit or 0 for raw 30-second windows.',
+        },
+        offset: {
+          type: 'integer',
+          description: 'Pagination offset into matching windows (default 0, chronological order).',
+          default: 0,
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of motion windows/buckets to return (1-1000, default 200).',
+          default: 200,
         },
         tz_offset_min: {
           type: 'integer',
@@ -330,13 +433,31 @@ const MCP_TOOLS = [
   {
     name: 'get_temperature_trend',
     description:
-      'Get skin temperature timeline (°F and °C) across the day with min, max, and latest readings. Useful for recovery tracking, fever/illness early warning, or outdoor exposure.',
+      'Get full-day skin temperature timeline (°F and °C) with min, max, latest, optional start_time/end_time filtering, and pagination.',
     inputSchema: {
       type: 'object',
       properties: {
         date: {
           type: 'string',
           description: 'Date in YYYY-MM-DD format. Defaults to today.',
+        },
+        start_time: {
+          type: 'string',
+          description: 'Optional start time filter in local time: "HH:MM", "HH:MM:SS", "YYYY-MM-DD HH:MM", or ISO-8601.',
+        },
+        end_time: {
+          type: 'string',
+          description: 'Optional end time filter in local time: "HH:MM", "HH:MM:SS", "YYYY-MM-DD HH:MM", or ISO-8601.',
+        },
+        offset: {
+          type: 'integer',
+          description: 'Pagination offset into matching readings (default 0).',
+          default: 0,
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of readings to return (1-1000, default 200).',
+          default: 200,
         },
         tz_offset_min: {
           type: 'integer',
@@ -423,19 +544,70 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     }
 
     case 'get_heart_rate_timeline': {
-      const limit = Math.max(1, Math.min(160, Number(args.limit ?? 80)));
+      const limit = Number(args.limit ?? 200);
+      const offset = Number(args.offset ?? 0);
+      const bucketMinutes = Number(args.bucket_minutes ?? 0);
+      const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
+      const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
+
       const { ring, summary } = await loadDaySummary(env, date);
-      const series = (summary.heartRate?.series || []).slice(-limit).map((pt) => ({
-        time: formatLocalTime(pt.ts, tzOffsetMin),
-        bpm: pt.bpm,
-        minBpm: pt.min,
-        maxBpm: pt.max,
-        beats: pt.beats,
-      }));
+      const allSeries = summary.heartRate?.series || [];
+      const availableTimeRange = allSeries.length > 0
+        ? {
+            first: formatLocalTime(allSeries[0].ts, tzOffsetMin),
+            last: formatLocalTime(allSeries[allSeries.length - 1].ts, tzOffsetMin),
+            totalReadings: allSeries.length,
+          }
+        : null;
+
+      const filtered = filterByTimeRange(allSeries, startMs, endMs);
+
+      let timelineItems: Array<Record<string, unknown>>;
+      if (bucketMinutes > 0) {
+        const bucketMs = Math.max(1, Math.min(60, Math.round(bucketMinutes))) * 60000;
+        const map = new Map<number, typeof filtered>();
+        for (const pt of filtered) {
+          const key = Math.floor(pt.ts / bucketMs) * bucketMs;
+          const arr = map.get(key) || [];
+          arr.push(pt);
+          map.set(key, arr);
+        }
+        timelineItems = Array.from(map.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([start, pts]) => {
+            const beats = pts.reduce((s, p) => s + (p.beats || 1), 0);
+            const avgBpm = Math.round(pts.reduce((s, p) => s + p.bpm * (p.beats || 1), 0) / Math.max(1, beats));
+            return {
+              windowStart: formatLocalTime(start, tzOffsetMin),
+              windowEnd: formatLocalTime(start + bucketMs, tzOffsetMin),
+              avgBpm,
+              minBpm: Math.min(...pts.map((p) => p.min)),
+              maxBpm: Math.max(...pts.map((p) => p.max)),
+              beats,
+              readings: pts.length,
+            };
+          });
+      } else {
+        timelineItems = filtered.map((pt) => ({
+          time: formatLocalTime(pt.ts, tzOffsetMin),
+          bpm: pt.bpm,
+          minBpm: pt.min,
+          maxBpm: pt.max,
+          beats: pt.beats,
+        }));
+      }
+
+      const paged = paginate(timelineItems, offset, limit);
       return {
         date,
         ringLastSyncAgoMinutes: ring.lastSyncAgoMinutes,
         hrvRmssdMs: summary.hrvRmssd,
+        availableTimeRange,
+        filter: {
+          startTime: startMs !== null ? formatLocalTime(startMs, tzOffsetMin) : null,
+          endTime: endMs !== null ? formatLocalTime(endMs, tzOffsetMin) : null,
+          bucketMinutes: bucketMinutes > 0 ? Math.max(1, Math.min(60, Math.round(bucketMinutes))) : null,
+        },
         stats: summary.heartRate
           ? {
               latestBpm: summary.heartRate.latest,
@@ -446,16 +618,57 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
               beatCount: summary.heartRate.beatCount,
             }
           : null,
-        timeline: series,
+        pagination: paged.pagination,
+        timeline: paged.items,
       };
     }
 
     case 'get_activity_and_effort': {
       const minMet = Number(args.min_met ?? 0);
+      const limit = Number(args.limit ?? 200);
+      const offset = Number(args.offset ?? 0);
+      const bucketMinutes = Number(args.bucket_minutes ?? 0);
+      const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
+      const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
+
       const { profile, summary } = await loadDaySummary(env, date);
-      const filtered = summary.motionEvents
-        .filter((m) => m.estMet >= minMet)
-        .map((m) => ({
+      const allMotion = summary.motionEvents;
+      const availableTimeRange = allMotion.length > 0
+        ? {
+            first: formatLocalTime(allMotion[0].ts, tzOffsetMin),
+            last: formatLocalTime(allMotion[allMotion.length - 1].ts, tzOffsetMin),
+            totalMotionWindows: allMotion.length,
+          }
+        : null;
+
+      const timeFilteredMotion = filterByTimeRange(allMotion, startMs, endMs);
+      const filteredMotion = timeFilteredMotion.filter((m) => m.estMet >= minMet);
+
+      let motionItems: Array<Record<string, unknown>>;
+      if (bucketMinutes > 0) {
+        const bucketMs = Math.max(1, Math.min(60, Math.round(bucketMinutes))) * 60000;
+        const map = new Map<number, typeof filteredMotion>();
+        for (const m of filteredMotion) {
+          const key = Math.floor(m.ts / bucketMs) * bucketMs;
+          const arr = map.get(key) || [];
+          arr.push(m);
+          map.set(key, arr);
+        }
+        motionItems = Array.from(map.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([start, ms]) => ({
+            windowStart: formatLocalTime(start, tzOffsetMin),
+            windowEnd: formatLocalTime(start + bucketMs, tzOffsetMin),
+            avgMet: Number((ms.reduce((s, m) => s + m.estMet, 0) / ms.length).toFixed(2)),
+            peakMet: Number(Math.max(...ms.map((m) => m.estMet)).toFixed(2)),
+            estSteps: ms.reduce((s, m) => s + m.estSteps, 0),
+            motionSeconds: ms.reduce((s, m) => s + m.motionSeconds, 0),
+            lowIntensitySec: ms.reduce((s, m) => s + m.lowIntensity, 0),
+            highIntensitySec: ms.reduce((s, m) => s + m.highIntensity, 0),
+            windowsCount: ms.length,
+          }));
+      } else {
+        motionItems = filteredMotion.map((m) => ({
           time: formatLocalTime(m.ts, tzOffsetMin),
           estMet: m.estMet,
           estSteps: m.estSteps,
@@ -464,8 +677,11 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
           highIntensitySec: m.highIntensity,
           rhythmicGait: m.rhythmicGait,
         }));
+      }
 
-      const highEffortWindows = summary.motionEvents
+      const pagedMotion = paginate(motionItems, offset, limit);
+
+      const highEffortWindows = timeFilteredMotion
         .filter((m) => m.highIntensity >= 5 || m.estMet >= 5.0)
         .map((m) => ({
           time: formatLocalTime(m.ts, tzOffsetMin),
@@ -474,9 +690,21 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
           estSteps: m.estSteps,
         }));
 
+      const filteredMets = filterByTimeRange(summary.activityMets, startMs, endMs).map((m) => ({
+        time: formatLocalTime(m.ts, tzOffsetMin),
+        met: m.met,
+      }));
+
       return {
         date,
         profile,
+        availableTimeRange,
+        filter: {
+          startTime: startMs !== null ? formatLocalTime(startMs, tzOffsetMin) : null,
+          endTime: endMs !== null ? formatLocalTime(endMs, tzOffsetMin) : null,
+          minMet,
+          bucketMinutes: bucketMinutes > 0 ? Math.max(1, Math.min(60, Math.round(bucketMinutes))) : null,
+        },
         totals: {
           steps: summary.totalSteps,
           estimatedDistanceMiles: summary.estDistanceMiles,
@@ -487,30 +715,55 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
           peakMet: summary.peakMet,
         },
         highEffortBurstsCount: highEffortWindows.length,
-        highEffortBursts: highEffortWindows.slice(-40),
-        recordedMets: summary.activityMets.slice(-60).map((m) => ({
-          time: formatLocalTime(m.ts, tzOffsetMin),
-          met: m.met,
-        })),
-        motionWindows: filtered.slice(-80),
+        highEffortBursts: highEffortWindows.slice(0, 120),
+        recordedMets: filteredMets.slice(0, 120),
+        pagination: pagedMotion.pagination,
+        motionWindows: pagedMotion.items,
       };
     }
 
     case 'get_temperature_trend': {
+      const limit = Number(args.limit ?? 200);
+      const offset = Number(args.offset ?? 0);
+      const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
+      const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
+
       const { summary } = await loadDaySummary(env, date);
-      const tempsF = summary.tempSeries.map((t) => t.maxF);
-      return {
-        date,
-        readingsCount: summary.tempSeries.length,
-        latestF: summary.latestTemp ? Number(summary.latestTemp.maxF.toFixed(1)) : null,
-        latestC: summary.latestTemp ? Number(summary.latestTemp.maxC.toFixed(2)) : null,
-        minF: tempsF.length > 0 ? Number(Math.min(...tempsF).toFixed(1)) : null,
-        maxF: tempsF.length > 0 ? Number(Math.max(...tempsF).toFixed(1)) : null,
-        timeline: summary.tempSeries.slice(-80).map((t) => ({
+      const allTemps = summary.tempSeries;
+      const availableTimeRange = allTemps.length > 0
+        ? {
+            first: formatLocalTime(allTemps[0].ts, tzOffsetMin),
+            last: formatLocalTime(allTemps[allTemps.length - 1].ts, tzOffsetMin),
+            totalReadings: allTemps.length,
+          }
+        : null;
+
+      const filtered = filterByTimeRange(allTemps, startMs, endMs);
+      const tempsF = filtered.map((t) => t.maxF);
+      const paged = paginate(
+        filtered.map((t) => ({
           time: formatLocalTime(t.ts, tzOffsetMin),
           tempF: Number(t.maxF.toFixed(1)),
           tempC: Number(t.maxC.toFixed(2)),
         })),
+        offset,
+        limit
+      );
+
+      return {
+        date,
+        availableTimeRange,
+        filter: {
+          startTime: startMs !== null ? formatLocalTime(startMs, tzOffsetMin) : null,
+          endTime: endMs !== null ? formatLocalTime(endMs, tzOffsetMin) : null,
+        },
+        readingsCount: filtered.length,
+        latestF: filtered.length > 0 ? Number(filtered[filtered.length - 1].maxF.toFixed(1)) : null,
+        latestC: filtered.length > 0 ? Number(filtered[filtered.length - 1].maxC.toFixed(2)) : null,
+        minF: tempsF.length > 0 ? Number(Math.min(...tempsF).toFixed(1)) : null,
+        maxF: tempsF.length > 0 ? Number(Math.max(...tempsF).toFixed(1)) : null,
+        pagination: paged.pagination,
+        timeline: paged.items,
       };
     }
 
