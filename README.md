@@ -72,15 +72,18 @@ If there are **multiple Oura rings in your household**, inspect byte 4 (`<ring_t
 - **Draining stored events:**
   - `TX -> 1009 <startTs uint32 LE> <maxCount uint16 LE> ffffffff` (auto-paginated on `0x11` batch summary packets)
 
-### 3. Decoded Event Tags
+### 3. Hardware Clock & Decoded Event Tags
+Every packet carries an embedded 32-bit little-endian `ring_ts` hardware clock (bytes 2–5) ticking in exact **100 ms deciseconds** (`+300` per 30-second motion window, `+600` per 60-second temperature sample). The Cloudflare Worker anchors the ring's boot epoch (`ring_boot_ms = min(event_time_ms - ring_ts * 100)`) to reconstruct true occurrence timestamps and cross-midnight `day_key`s even when events sit offline in flash and sync hours later.
+
 | Tag | Meaning |
 | --- | --- |
 | `0x43` | ASCII firmware/driver debug logs (e.g., `acm_bma456` Bosch accelerometer) |
+| `0x45` | ASCII ring state transitions (`chg. stopped`, `hr enable`, `orientation`) |
 | `0x46` / `0x69` / `0x75` | 3-channel skin temperature (`uint16 LE / 100` °C) |
 | `0x47` | 30-second motion windows (orientation, motion seconds, rhythmic gait, low/high intensity bitfields → steps & METs) |
-| `0x50` | Recorded Activity MET arrays |
+| `0x50` | Recorded Activity MET arrays (1-minute samples) |
 | `0x80` | Optical green-LED PPG heartbeat intervals → BPM & HRV (RMSSD) |
-| `0x6b` / `0x6c` / `0x6d` | Overnight sleep / SpO2 / respiratory telemetry |
+| `0x6b` / `0x6c` / `0x6d` | Overnight sleep / PPG session / wear-state telemetry |
 
 ---
 
@@ -174,7 +177,7 @@ xcodegen generate
 open CrackedOura.xcodeproj
 ```
 
-The iOS app uses **SwiftUI + The Composable Architecture (TCA)**, `CoreBluetooth` + `CommonCrypto` for AES-128-ECB auth, `SceneKit` for the 3D brushed titanium ring, `Swift Charts` with scrub haptics, and `WidgetKit` / `ActivityKit` for Home Screen, Lock Screen, and Dynamic Island Live Activities.
+The iOS app uses **SwiftUI + The Composable Architecture (TCA)**, `CoreBluetooth` (with State Restoration) + `BGAppRefreshTask` (periodic background BLE relay every ~30 min) + `CommonCrypto` for AES-128-ECB auth, `SceneKit` for the 3D brushed titanium ring, `Swift Charts` (5m/10m/15m bucketed timelines with min–max bands and scrub haptics), and `WidgetKit` / `ActivityKit` for Home Screen, Lock Screen, and Dynamic Island Live Activities.
 
 ---
 
@@ -182,13 +185,16 @@ The iOS app uses **SwiftUI + The Composable Architecture (TCA)**, `CoreBluetooth
 
 The Cloudflare Worker exposes a stateless **MCP Streamable HTTP** endpoint (`2025-03-26` & `2024-11-05`) at `/mcp`, authenticated via `Authorization: Bearer <MCP_TOKEN>` (or `?token=<MCP_TOKEN>` for clients that only accept a URL).
 
-#### Available MCP Tools
-- `get_fitness_context_brief` — Single-call coaching snapshot (profile, battery/sync freshness, today's metrics, high-HR workout intervals, and 7-day averages)
+#### Available MCP Tools (12)
+- `get_fitness_context_brief` — Single-call coaching snapshot (profile, battery/sync freshness, today's metrics, high-HR intervals, recent tags, and 7-day averages)
 - `get_daily_summary` — Full decoded biometrics for today or any `YYYY-MM-DD`
-- `get_heart_rate_timeline` — Optical PPG heart rate time series + resting/avg/peak & HRV
-- `get_activity_and_effort` — 30-second motion/effort windows, METs, and detected high-effort bursts
-- `get_temperature_trend` — Skin temperature timeline (`°F` / `°C`)
+- `get_heart_rate_timeline` — Full-day optical PPG heart rate time series with `start_time`/`end_time`, pagination (`offset`/`limit`), and optional `bucket_minutes`
+- `get_activity_and_effort` — Full-day 30-second motion/effort windows, METs, and high-effort bursts with `start_time`/`end_time`, `min_met`, pagination, and optional `bucket_minutes`
+- `get_temperature_trend` — Full-day skin temperature timeline (`°F` / `°C`) with `start_time`/`end_time` and pagination
 - `get_multi_day_trends` — 1–30 day rollups and averages
+- `get_readiness_and_recovery` — Rolling 14-day baselines (HRV, resting HR, skin temp deviation) + prior-day strain → 0–100 readiness breakdown
+- `get_daytime_stress_and_zones` — Cardio HR Zones (`Z1–Z5`) and Daytime Autonomic State (`Restorative`, `Relaxed`, `Engaged`, `Stressed`)
+- `log_tag` / `list_tags` / `delete_tag` — Agent write-back annotations (`user_tags` in D1) for workouts, sauna, cold plunge, meals, caffeine, etc.
 - `list_available_dates` — All synced dates in D1 with event counts
 
 #### Available MCP Resources
