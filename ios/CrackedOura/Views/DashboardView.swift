@@ -65,13 +65,24 @@ struct DashboardView: View {
                     Circle()
                         .fill(statusDotColor)
                         .frame(width: 7, height: 7)
-                        .scaleEffect(store.isSyncing ? 1.25 : 1.0)
-                        .animation(store.isSyncing ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true) : .default, value: store.isSyncing)
+                        .opacity(store.isSyncing ? 0.45 : 1.0)
+                        .animation(
+                            store.isSyncing
+                                ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
+                                : .easeOut(duration: 0.25),
+                            value: store.isSyncing
+                        )
 
                     Text(statusSubtitle)
                         .font(.system(size: 12.5, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(Theme.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .contentTransition(.numericText(countsDown: false))
+                        .animation(.snappy(duration: 0.26, extraBounce: 0), value: statusSubtitle)
                 }
+                .frame(height: 18, alignment: .leading)
             }
 
             Spacer()
@@ -327,13 +338,16 @@ struct DashboardView: View {
 
     private var statusSubtitle: String {
         switch store.bleStatus {
-        case .scanning: return "Searching for Ring 0x\(store.lockedRingTag)…"
-        case .connecting: return "Connecting over Bluetooth…"
-        case .authenticating: return "Authenticating AES session…"
-        case .syncing(let n): return "Syncing ring (\(n) events)…"
-        case .synced(_, let n): return n > 0 ? "Synced \(n) new events" : "Up to date"
-        case .error: return "Cloud synced · Ring out of range"
-        case .idle: return "\(Int(store.profile.weightLbs)) lbs · \(store.profile.heightFeet)'\(store.profile.heightInches)\""
+        case .scanning, .connecting, .authenticating:
+            return "Connecting…"
+        case .syncing(let n):
+            return n > 0 ? "Syncing · \(n) events" : "Syncing…"
+        case .synced(_, let n):
+            return n > 0 ? "Synced · \(n) new" : "Up to date"
+        case .error:
+            return "Offline · Cloud synced"
+        case .idle:
+            return store.ring?.lastSyncAt != nil ? "Up to date" : "Ready"
         }
     }
 

@@ -16,6 +16,8 @@ public struct AppFeature {
         public var showSettings: Bool = false
         public var showCalendarSheet: Bool = false
         public var errorMessage: String?
+        public var hasTriggeredInitialSync: Bool = false
+        public var lastSyncedRingTs: Int = UserDefaults.standard.integer(forKey: "oura_last_ring_ts")
 
         // Persisted configuration
         public var workerURL: String = UserDefaults.standard.string(forKey: "cf_worker_url") ?? LocalConfig.workerURL
@@ -116,8 +118,7 @@ public struct AppFeature {
                     .run { send in
                         let running = await liveActivity.isLiveActivityRunning()
                         await send(.liveActivityStateChecked(running))
-                    },
-                    .send(.triggerBLESync)
+                    }
                 )
 
             case .pullToRefresh:
@@ -129,9 +130,10 @@ public struct AppFeature {
 
             case .triggerBLESync:
                 guard !state.isSyncing else { return .none }
+                state.hasTriggeredInitialSync = true
                 let authKey = state.ringAuthKeyHex
                 let ringTag = state.lockedRingTag
-                let lastTs = state.summary.maxRingTs
+                let lastTs = max(state.lastSyncedRingTs, state.summary.maxRingTs)
                 return .run { send in
                     for await event in ble.startSync(authKey, ringTag, lastTs) {
                         await send(.bleEvent(event))
@@ -156,20 +158,29 @@ public struct AppFeature {
                 state.summary = resp.summary
                 state.errorMessage = nil
 
+                if resp.summary.maxRingTs > state.lastSyncedRingTs {
+                    state.lastSyncedRingTs = resp.summary.maxRingTs
+                    UserDefaults.standard.set(resp.summary.maxRingTs, forKey: "oura_last_ring_ts")
+                }
+
+                let shouldInitialSync = !state.hasTriggeredInitialSync
                 let snapshot = makeWidgetSnapshot(from: state)
                 let shouldUpdateLA = state.isLiveActivityActive && state.isViewingToday
                 let laState = makeLiveActivityState(from: state)
-                return .run { _ in
-                    await liveActivity.syncWidgets(snapshot)
-                    if shouldUpdateLA {
-                        _ = await liveActivity.startOrUpdateLiveActivity(laState)
-                    }
-                }
+                return .merge(
+                    .run { _ in
+                        await liveActivity.syncWidgets(snapshot)
+                        if shouldUpdateLA {
+                            _ = await liveActivity.startOrUpdateLiveActivity(laState)
+                        }
+                    },
+                    shouldInitialSync ? .send(.triggerBLESync) : .none
+                )
 
             case let .cloudStateResponse(.failure(error)):
                 state.isLoadingCloud = false
                 state.errorMessage = "Cloud sync error: \(error.localizedDescription)"
-                return .none
+                return !state.hasTriggeredInitialSync ? .send(.triggerBLESync) : .none
 
             case let .bleEvent(.statusChanged(status)):
                 state.bleStatus = status
@@ -189,7 +200,11 @@ public struct AppFeature {
                     ))
                 }
 
-            case .ingestResponse(.success):
+            case let .ingestResponse(.success(resp)):
+                if let maxTs = resp.maxRingTs, maxTs > state.lastSyncedRingTs {
+                    state.lastSyncedRingTs = maxTs
+                    UserDefaults.standard.set(maxTs, forKey: "oura_last_ring_ts")
+                }
                 let dateKey = state.selectedDateKey
                 return .merge(
                     .run { _ in await haptics.success() },
