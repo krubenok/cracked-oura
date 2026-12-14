@@ -199,10 +199,62 @@ public struct MetPoint: Codable, Equatable, Sendable {
     public let met: Double
 }
 
+public struct SleepHypnogramPoint: Codable, Equatable, Identifiable, Sendable {
+    public var id: Double { ts }
+    public let ts: Double
+    public let stage: String
+
+    public var date: Date { Date(timeIntervalSince1970: ts / 1000.0) }
+    public var stageRank: Int {
+        switch stage {
+        case "deep": return 0
+        case "light": return 1
+        case "rem": return 2
+        default: return 3 // awake
+        }
+    }
+    public var stageLabel: String {
+        switch stage {
+        case "deep": return "Deep"
+        case "light": return "Light"
+        case "rem": return "REM"
+        default: return "Awake"
+        }
+    }
+}
+
+public struct OvernightVitalPoint: Codable, Equatable, Identifiable, Sendable {
+    public var id: Double { ts }
+    public let ts: Double
+    public let bpm: Int
+    public let hrv: Int
+
+    public var date: Date { Date(timeIntervalSince1970: ts / 1000.0) }
+}
+
 public struct SleepSummary: Codable, Equatable, Sendable {
+    public let score: Int?
+    public let scoreStatus: String?
     public let durationMin: Int
+    public let timeInBedMin: Int?
+    public let efficiencyPct: Int?
+    public let latencyMin: Int?
+    public let restfulnessPct: Int?
+    public let bedtimeMs: Double?
+    public let wakeTimeMs: Double?
+    public let lowestHrBpm: Int?
+    public let lowestHrTimeMs: Double?
+    public let avgHrBpm: Int?
+    public let avgHrvMs: Int?
+    public let peakHrvMs: Int?
     public let phases: SleepPhases
     public let totalEpochs: Int
+    public let hypnogram: [SleepHypnogramPoint]?
+    public let overnightVitals: [OvernightVitalPoint]?
+
+    public var bedtimeDate: Date? { bedtimeMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } }
+    public var wakeDate: Date? { wakeTimeMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } }
+    public var lowestHrDate: Date? { lowestHrTimeMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } }
 }
 
 public struct SleepPhases: Codable, Equatable, Sendable {

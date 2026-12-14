@@ -780,16 +780,28 @@
           </div>
           <div class="sleep-metrics">
             <div>
-              <div class="sm-k">Blood Oxygen</div>
-              <div id="valSpo2" class="sm-v">—</div>
+              <div class="sm-k">Sleep Duration</div>
+              <div id="valSleepDur" class="sm-v">—</div>
+            </div>
+            <div>
+              <div class="sm-k">Efficiency</div>
+              <div id="valSleepEff" class="sm-v">—</div>
+            </div>
+            <div>
+              <div class="sm-k">Lowest HR</div>
+              <div id="valSleepLowHr" class="sm-v">—</div>
+            </div>
+            <div>
+              <div class="sm-k">Overnight HRV</div>
+              <div id="valSleepHrv" class="sm-v">—</div>
             </div>
             <div>
               <div class="sm-k">Respiratory Rate</div>
               <div id="valBreath" class="sm-v">—</div>
             </div>
             <div>
-              <div class="sm-k">Sleep Duration</div>
-              <div id="valSleepDur" class="sm-v">—</div>
+              <div class="sm-k">Blood Oxygen</div>
+              <div id="valSpo2" class="sm-v">—</div>
             </div>
           </div>
         </div>
@@ -1359,33 +1371,88 @@
       renderActivityChart(sum.motionEvents, snap);
       renderTempChart(sum.tempSeries, snap);
 
-      // Overnight & Sleep
+      // Overnight & Sleep (Hypnogram + Score + Recovery Vitals)
       $('valSpo2').textContent = sum.spo2Avg ? `${sum.spo2Avg}%` : '—';
       $('valBreath').textContent = sum.breathAvg ? `${sum.breathAvg}/m` : '—';
       if (sum.sleep) {
-        const hrs = Math.floor(sum.sleep.durationMin / 60);
-        const mins = sum.sleep.durationMin % 60;
+        const sl = sum.sleep;
+        const hrs = Math.floor(sl.durationMin / 60);
+        const mins = sl.durationMin % 60;
         $('valSleepDur').textContent = `${hrs}h ${mins}m`;
-        $('sleepStatusChip').textContent = 'Captured';
-        $('sleepStatusChip').className = 'chip green';
-        const p = sum.sleep.phases;
-        const tot = Math.max(1, sum.sleep.totalEpochs);
+        $('valSleepEff').textContent = sl.efficiencyPct != null ? `${sl.efficiencyPct}%` : '—';
+        $('valSleepLowHr').textContent = sl.lowestHrBpm != null
+          ? `${sl.lowestHrBpm} bpm${sl.lowestHrTimeMs ? ` · ${formatClock(sl.lowestHrTimeMs)}` : ''}`
+          : '—';
+        $('valSleepHrv').textContent = sl.avgHrvMs != null ? `${sl.avgHrvMs} ms` : '—';
+
+        const chipTxt = sl.score != null ? `Score ${sl.score} · ${sl.scoreStatus || 'Good'}` : 'Captured';
+        $('sleepStatusChip').textContent = chipTxt;
+        $('sleepStatusChip').className = sl.score >= 85 ? 'chip green' : (sl.score >= 70 ? 'chip blue' : 'chip amber');
+
+        const p = sl.phases || { deep: 0, rem: 0, light: 0, awake: 0 };
+        const tot = Math.max(1, p.deep + p.rem + p.light + p.awake);
+        const fmtDur = (m) => m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+
+        let hypnoHtml = '';
+        if (Array.isArray(sl.hypnogram) && sl.hypnogram.length >= 2) {
+          const hw = 540, hh = 132;
+          const padL = 44, padR = 10, padT = 10, padB = 24;
+          const cw = hw - padL - padR, ch = hh - padT - padB;
+          const rowsY = { awake: 0, rem: 1, light: 2, deep: 3 };
+          const colors = { awake: '#94a3b8', rem: '#0284c7', light: '#60a5fa', deep: '#1e3a8a' };
+          const labels = { awake: 'Awake', rem: 'REM', light: 'Light', deep: 'Deep' };
+          const rowH = ch / 4;
+          const n = sl.hypnogram.length;
+          const segW = cw / n;
+
+          const yGuides = ['awake', 'rem', 'light', 'deep'].map((st) => {
+            const yMid = padT + rowsY[st] * rowH + rowH / 2;
+            return `<line x1="${padL}" y1="${yMid.toFixed(1)}" x2="${hw - padR}" y2="${yMid.toFixed(1)}" stroke="#f1f5f9" stroke-width="1" />
+                    <text x="${padL - 7}" y="${(yMid + 3.5).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="10" font-family="-apple-system, sans-serif">${labels[st]}</text>`;
+          }).join('');
+
+          const blocks = sl.hypnogram.map((pt, i) => {
+            const x = padL + i * segW;
+            const y = padT + rowsY[pt.stage] * rowH + 3;
+            const bh = Math.max(8, rowH - 6);
+            const clock = formatClock(pt.ts);
+            return `<rect class="chart-hit" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, segW + 0.4).toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="${colors[pt.stage]}"
+              data-tt-time="${clock}" data-tt-main="${labels[pt.stage]} Sleep" data-tt-sub="5-minute epoch" />`;
+          }).join('');
+
+          const xTicks = [0, Math.floor((n - 1) * 0.33), Math.floor((n - 1) * 0.66), n - 1].map((idx, i) => {
+            const x = padL + idx * segW;
+            const anchor = i === 0 ? 'start' : (i === 3 ? 'end' : 'middle');
+            return `<text x="${x.toFixed(1)}" y="${hh - 5}" text-anchor="${anchor}" fill="#64748b" font-size="10" font-family="-apple-system, sans-serif">${formatClock(sl.hypnogram[idx].ts)}</text>`;
+          }).join('');
+
+          const windowSub = sl.bedtimeMs && sl.wakeTimeMs
+            ? `<div style="font-size:11.5px;color:#64748b;margin-bottom:6px">${formatClock(sl.bedtimeMs)} → ${formatClock(sl.wakeTimeMs)} · Latency ${sl.latencyMin ?? 0}m · Restfulness ${sl.restfulnessPct ?? 90}%</div>`
+            : '';
+
+          hypnoHtml = `${windowSub}<svg viewBox="0 0 ${hw} ${hh}" width="100%" height="${hh}" style="display:block">${yGuides}${blocks}${xTicks}</svg>`;
+        }
+
         $('sleepBody').innerHTML = `
+          ${hypnoHtml}
           <div class="sleep-bar">
-            <div style="width:${(p.deep/tot*100).toFixed(1)}%;background:#1d4ed8" title="Deep"></div>
-            <div style="width:${(p.rem/tot*100).toFixed(1)}%;background:#0284c7" title="REM"></div>
-            <div style="width:${(p.light/tot*100).toFixed(1)}%;background:#93c5fd" title="Light"></div>
-            <div style="width:${(p.awake/tot*100).toFixed(1)}%;background:#e2e8f0" title="Awake"></div>
+            <div style="width:${(p.deep/tot*100).toFixed(1)}%;background:#1e3a8a" title="Deep ${fmtDur(p.deep)}"></div>
+            <div style="width:${(p.rem/tot*100).toFixed(1)}%;background:#0284c7" title="REM ${fmtDur(p.rem)}"></div>
+            <div style="width:${(p.light/tot*100).toFixed(1)}%;background:#60a5fa" title="Light ${fmtDur(p.light)}"></div>
+            <div style="width:${(p.awake/tot*100).toFixed(1)}%;background:#cbd5e1" title="Awake ${fmtDur(p.awake)}"></div>
           </div>
           <div class="legend" style="margin-top:6px">
-            <span class="legend-item"><span class="swatch" style="background:#1d4ed8"></span>Deep</span>
-            <span class="legend-item"><span class="swatch" style="background:#0284c7"></span>REM</span>
-            <span class="legend-item"><span class="swatch" style="background:#93c5fd"></span>Light</span>
-            <span class="legend-item"><span class="swatch" style="background:#cbd5e1"></span>Awake</span>
+            <span class="legend-item"><span class="swatch" style="background:#1e3a8a"></span>Deep <strong>${fmtDur(p.deep)}</strong></span>
+            <span class="legend-item"><span class="swatch" style="background:#0284c7"></span>REM <strong>${fmtDur(p.rem)}</strong></span>
+            <span class="legend-item"><span class="swatch" style="background:#60a5fa"></span>Light <strong>${fmtDur(p.light)}</strong></span>
+            <span class="legend-item"><span class="swatch" style="background:#cbd5e1"></span>Awake <strong>${fmtDur(p.awake)}</strong></span>
           </div>
         `;
       } else {
         $('valSleepDur').textContent = '—';
+        $('valSleepEff').textContent = '—';
+        $('valSleepLowHr').textContent = '—';
+        $('valSleepHrv').textContent = '—';
         $('sleepStatusChip').textContent = 'Overnight';
         $('sleepStatusChip').className = 'chip';
         $('sleepBody').innerHTML = '<div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>';

@@ -61,6 +61,7 @@ struct ChartsSectionView: View {
     @State private var selectedHrBucket: HeartRateBucket?
     @State private var selectedMotionBucket: MotionBucket?
     @State private var selectedTempBucket: TempBucket?
+    @State private var selectedSleepPoint: SleepHypnogramPoint?
 
     private var bucketSec: TimeInterval { TimeInterval(bucketMinutes * 60) }
 
@@ -501,39 +502,181 @@ struct ChartsSectionView: View {
         .editorialCard()
     }
 
-    // MARK: - 4. Overnight & Recovery (Sleep, SpO2, Respiratory Rate)
+    // MARK: - 4. Sleep Analysis & Overnight Recovery
 
     private var overnightCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Sleep & Overnight Biometrics")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sleep Analysis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+
+                    if let sel = selectedSleepPoint {
+                        Text("\(sel.stageLabel) · \(sel.date.formatted(date: .omitted, time: .shortened))")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(sleepStageColor(sel.stage))
+                    } else if let sleep = summary.sleep, let bed = sleep.bedtimeDate, let wake = sleep.wakeDate {
+                        Text("\(bed.formatted(date: .omitted, time: .shortened)) → \(wake.formatted(date: .omitted, time: .shortened))")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
                 Spacer()
-                Text(summary.sleep != nil ? "Captured" : "Overnight")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(summary.sleep != nil ? Theme.emerald : Theme.textMuted)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(summary.sleep != nil ? Theme.emeraldSoft : Theme.surfaceSubtle))
+                if let sleep = summary.sleep, let score = sleep.score {
+                    Text("Score \(score) · \(sleep.scoreStatus ?? "Good")")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(score >= 85 ? Theme.emerald : (score >= 70 ? Theme.blue : Theme.amber))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule().fill(score >= 85 ? Theme.emeraldSoft : (score >= 70 ? Theme.blueSoft : Theme.amberSoft))
+                        )
+                } else {
+                    Text("Overnight")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textMuted)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.surfaceSubtle))
+                }
             }
 
             if let sleep = summary.sleep {
-                let total = max(1, Double(sleep.totalEpochs))
+                // Stepped Hypnogram Chart (5-min epochs)
+                if let hypno = sleep.hypnogram, hypno.count >= 2 {
+                    Chart(hypno) { pt in
+                        RectangleMark(
+                            xStart: .value("Start", pt.date),
+                            xEnd: .value("End", pt.date.addingTimeInterval(300)),
+                            yStart: .value("Low", Double(pt.stageRank) - 0.34),
+                            yEnd: .value("High", Double(pt.stageRank) + 0.34)
+                        )
+                        .cornerRadius(3)
+                        .foregroundStyle(sleepStageColor(pt.stage))
+
+                        if let sel = selectedSleepPoint, sel.id == pt.id {
+                            RuleMark(x: .value("Time", pt.date.addingTimeInterval(150)))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                .foregroundStyle(Theme.textMuted.opacity(0.6))
+                        }
+                    }
+                    .chartYScale(domain: -0.6...3.6)
+                    .chartYAxis {
+                        AxisMarks(position: .leading, values: [0, 1, 2, 3]) { val in
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
+                                .foregroundStyle(Theme.border)
+                            AxisValueLabel {
+                                if let idx = val.as(Int.self) {
+                                    Text(["Deep", "Light", "REM", "Awake"][max(0, min(3, idx))])
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(Theme.textMuted)
+                                }
+                            }
+                        }
+                    }
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 4)) {
+                            AxisValueLabel(format: .dateTime.hour().minute())
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(Theme.textMuted)
+                        }
+                    }
+                    .chartOverlay { proxy in
+                        GeometryReader { geo in
+                            Rectangle().fill(.clear).contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 0)
+                                        .onChanged { value in
+                                            guard let plotFrame = proxy.plotFrame else { return }
+                                            let xPos = value.location.x - geo[plotFrame].origin.x
+                                            if let date: Date = proxy.value(atX: xPos),
+                                               let nearest = hypno.min(by: { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }) {
+                                                if selectedSleepPoint?.id != nearest.id {
+                                                    selectedSleepPoint = nearest
+                                                    onScrubTick()
+                                                }
+                                            }
+                                        }
+                                        .onEnded { _ in selectedSleepPoint = nil }
+                                )
+                        }
+                    }
+                    .frame(height: 135)
+                }
+
+                // Stage Proportion Bar + Durations
+                let totalMin = max(1, Double(sleep.phases.deep + sleep.phases.rem + sleep.phases.light + sleep.phases.awake))
                 GeometryReader { geo in
-                    HStack(spacing: 1) {
-                        Rectangle().fill(Color(red: 0.11, green: 0.31, blue: 0.85))
-                            .frame(width: geo.size.width * Double(sleep.phases.deep) / total)
-                        Rectangle().fill(Theme.blue)
-                            .frame(width: geo.size.width * Double(sleep.phases.rem) / total)
-                        Rectangle().fill(Color(red: 0.58, green: 0.77, blue: 0.99))
-                            .frame(width: geo.size.width * Double(sleep.phases.light) / total)
-                        Rectangle().fill(Color(red: 0.89, green: 0.91, blue: 0.94))
-                            .frame(width: geo.size.width * Double(sleep.phases.awake) / total)
+                    HStack(spacing: 1.5) {
+                        Rectangle().fill(sleepStageColor("deep"))
+                            .frame(width: geo.size.width * Double(sleep.phases.deep) / totalMin)
+                        Rectangle().fill(sleepStageColor("rem"))
+                            .frame(width: geo.size.width * Double(sleep.phases.rem) / totalMin)
+                        Rectangle().fill(sleepStageColor("light"))
+                            .frame(width: geo.size.width * Double(sleep.phases.light) / totalMin)
+                        Rectangle().fill(sleepStageColor("awake"))
+                            .frame(width: geo.size.width * Double(sleep.phases.awake) / totalMin)
                     }
                     .clipShape(Capsule())
                 }
-                .frame(height: 10)
+                .frame(height: 9)
+
+                HStack(spacing: 10) {
+                    sleepStageLegend(color: sleepStageColor("deep"), label: "Deep", mins: sleep.phases.deep)
+                    Spacer(minLength: 0)
+                    sleepStageLegend(color: sleepStageColor("rem"), label: "REM", mins: sleep.phases.rem)
+                    Spacer(minLength: 0)
+                    sleepStageLegend(color: sleepStageColor("light"), label: "Light", mins: sleep.phases.light)
+                    Spacer(minLength: 0)
+                    sleepStageLegend(color: sleepStageColor("awake"), label: "Awake", mins: sleep.phases.awake)
+                }
+
+                // Overnight HR Nadir & HRV Recovery Curve (5-min 0x5d)
+                if let vitals = sleep.overnightVitals, vitals.count >= 4 {
+                    Divider().overlay(Theme.border)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Overnight HR & HRV")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            if let low = sleep.lowestHrBpm {
+                                Text("Nadir \(low) bpm\(sleep.lowestHrDate.map { " · \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
+                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                        }
+
+                        let minHr = max(35, (vitals.map(\.bpm).min() ?? 45) - 4)
+                        let maxHr = (vitals.map(\.bpm).max() ?? 75) + 4
+                        Chart(vitals) { v in
+                            LineMark(
+                                x: .value("Time", v.date),
+                                y: .value("HR", v.bpm)
+                            )
+                            .interpolationMethod(.catmullRom)
+                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .foregroundStyle(Theme.rose)
+                        }
+                        .chartYScale(domain: minHr...max(minHr + 10, maxHr))
+                        .chartYAxis {
+                            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
+                                AxisValueLabel()
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                        }
+                        .chartXAxis {
+                            AxisMarks(values: .automatic(desiredCount: 4)) {
+                                AxisValueLabel(format: .dateTime.hour().minute())
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                        }
+                        .frame(height: 82)
+                    }
+                }
             } else {
                 Text("Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.")
                     .font(.system(size: 13))
@@ -542,15 +685,42 @@ struct ChartsSectionView: View {
 
             Divider().overlay(Theme.border)
 
-            HStack {
-                overnightMetric("Blood Oxygen", value: summary.spo2Avg.map { String(format: "%.1f%%", $0) } ?? "—")
-                Spacer()
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
+                overnightMetric("Sleep", value: summary.sleep.map { formatSleepMinutes($0.durationMin) } ?? "—")
+                overnightMetric("Efficiency", value: summary.sleep?.efficiencyPct.map { "\($0)%" } ?? "—")
+                overnightMetric("Overnight HRV", value: summary.sleep?.avgHrvMs.map { "\($0) ms" } ?? "—")
                 overnightMetric("Respiratory", value: summary.breathAvg.map { String(format: "%.1f/m", $0) } ?? "—")
-                Spacer()
-                overnightMetric("Sleep", value: summary.sleep.map { "\($0.durationMin / 60)h \($0.durationMin % 60)m" } ?? "—")
+                overnightMetric("Lowest HR", value: summary.sleep?.lowestHrBpm.map { "\($0) bpm" } ?? "—")
+                overnightMetric("Blood Oxygen", value: summary.spo2Avg.map { String(format: "%.1f%%", $0) } ?? "—")
             }
         }
         .editorialCard()
+    }
+
+    private func sleepStageColor(_ stage: String) -> Color {
+        switch stage {
+        case "deep": return Color(red: 0.12, green: 0.23, blue: 0.54)
+        case "rem": return Theme.blue
+        case "light": return Color(red: 0.38, green: 0.65, blue: 0.98)
+        default: return Theme.textFaint
+        }
+    }
+
+    private func formatSleepMinutes(_ mins: Int) -> String {
+        if mins >= 60 { return "\(mins / 60)h \(mins % 60)m" }
+        return "\(mins)m"
+    }
+
+    private func sleepStageLegend(color: Color, label: String, mins: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 7, height: 7)
+                Text(label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.textMuted)
+            }
+            Text(formatSleepMinutes(mins))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.textPrimary)
+        }
     }
 
     private func effortAvgColor(for b: MotionBucket) -> Color {

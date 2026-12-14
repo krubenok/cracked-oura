@@ -68,6 +68,8 @@ export function decodeDaySummary(
   const breathSamples: number[] = [];
   const sleepPhaseCounts = { deep: 0, light: 0, rem: 0, awake: 0 };
   let sleepDurationMin = 0;
+  const overnightVitals: Array<{ ts: number; bpm: number; hrv: number }> = [];
+  const sleepPeriodRecords: Array<{ ts: number; motion: number; sleepState: number; hr: number; breath: number }> = [];
 
   let totalSteps = 0;
   let activeSeconds = 0;
@@ -230,14 +232,20 @@ export function decodeDaySummary(
         });
       }
     } else if (tag === 0x5d && payload.length >= 2 && payload.length % 2 === 0) {
+      const pairCount = payload.length / 2;
       for (let i = 0; i < payload.length; i += 2) {
+        const pairIdx = i / 2;
+        const sampleMs = eventMs - (pairCount - 1 - pairIdx) * 5 * 60000;
         const bpm = payload[i];
         const rmssd = payload[i + 1];
         if (bpm > 25 && bpm < 230) {
           allHrBpms.push(bpm);
-          hrSeries.push({ ringTs: row.ring_ts, ts: eventMs, bpm, min: bpm, max: bpm, beats: 1 });
+          hrSeries.push({ ringTs: row.ring_ts, ts: sampleMs, bpm, min: bpm, max: bpm, beats: 1 });
+          if (rmssd > 0 && rmssd < 250) {
+            overnightVitals.push({ ts: sampleMs, bpm, hrv: rmssd });
+          }
         }
-        if (rmssd > 0) hrvSamples.push(rmssd);
+        if (rmssd > 0 && rmssd < 250) hrvSamples.push(rmssd);
       }
     } else if (tag === 0x86 && payload.length >= 3) {
       const count = payload[2];
@@ -279,12 +287,19 @@ export function decodeDaySummary(
     } else if (tag === 0x6a && payload.length >= 10) {
       const motionCount = payload[6];
       const sleepState = readInt8(payload, 7);
+      const avgHr = payload[0] * 0.5;
+      const breath = payload[4] / 8;
       if (motionCount < 120 && sleepState >= 0 && sleepState < 3) {
-        const avgHr = payload[0] * 0.5;
-        const breath = payload[4] / 8;
         if (breath > 5 && breath < 40) breathSamples.push(breath);
         if (avgHr > 25 && avgHr < 220) allHrBpms.push(Math.round(avgHr));
       }
+      sleepPeriodRecords.push({
+        ts: eventMs,
+        motion: motionCount,
+        sleepState,
+        hr: avgHr > 25 && avgHr < 220 ? avgHr : 0,
+        breath: breath > 5 && breath < 40 ? breath : 0,
+      });
     }
   }
 
@@ -329,14 +344,200 @@ export function decodeDaySummary(
     ? Number((breathSamples.reduce((a, b) => a + b, 0) / breathSamples.length).toFixed(1))
     : null;
 
-  const totalSleepEpochs = sleepPhaseCounts.deep + sleepPhaseCounts.light + sleepPhaseCounts.rem + sleepPhaseCounts.awake;
-  const sleep = sleepDurationMin > 0 || totalSleepEpochs > 0
-    ? {
-        durationMin: sleepDurationMin || Math.round((totalSleepEpochs - sleepPhaseCounts.awake) * 0.5),
+  // Build comprehensive overnight Sleep Analysis from 0x6a (30s sleep periods) + 0x5d (5-min HR/HRV)
+  type SleepStage = 'deep' | 'light' | 'rem' | 'awake';
+  let sleep: {
+    score: number;
+    scoreStatus: string;
+    durationMin: number;
+    timeInBedMin: number;
+    efficiencyPct: number;
+    latencyMin: number;
+    restfulnessPct: number;
+    bedtimeMs: number | null;
+    wakeTimeMs: number | null;
+    lowestHrBpm: number | null;
+    lowestHrTimeMs: number | null;
+    avgHrBpm: number | null;
+    avgHrvMs: number | null;
+    peakHrvMs: number | null;
+    phases: { deep: number; light: number; rem: number; awake: number };
+    totalEpochs: number;
+    hypnogram: Array<{ ts: number; stage: SleepStage }>;
+    overnightVitals: Array<{ ts: number; bpm: number; hrv: number }>;
+  } | null = null;
+
+  overnightVitals.sort((a, b) => a.ts - b.ts);
+  sleepPeriodRecords.sort((a, b) => a.ts - b.ts);
+
+  if (sleepPeriodRecords.length >= 20 || overnightVitals.length >= 6) {
+    const bedtimeMs = sleepPeriodRecords.length > 0
+      ? sleepPeriodRecords[0].ts
+      : overnightVitals[0].ts;
+    const wakeTimeMs = sleepPeriodRecords.length > 0
+      ? sleepPeriodRecords[sleepPeriodRecords.length - 1].ts
+      : overnightVitals[overnightVitals.length - 1].ts;
+    const totalSpanMs = Math.max(5 * 60000, wakeTimeMs - bedtimeMs);
+    const timeInBedMin = Math.max(5, Math.round(totalSpanMs / 60000));
+
+    // Sleep onset latency: first 0x6a record where sleepState >= 1
+    const firstAsleep = sleepPeriodRecords.find((r) => r.sleepState >= 1);
+    const latencyMin = firstAsleep
+      ? Math.max(0, Math.min(90, Math.round((firstAsleep.ts - bedtimeMs) / 60000)))
+      : 10;
+
+    // Overnight HR & HRV summary from 0x5d (5-min clean averages)
+    let lowestHrBpm: number | null = null;
+    let lowestHrTimeMs: number | null = null;
+    let avgHrBpm: number | null = null;
+    let avgHrvMs: number | null = null;
+    let peakHrvMs: number | null = null;
+    if (overnightVitals.length > 0) {
+      let minPt = overnightVitals[0];
+      for (const v of overnightVitals) {
+        if (v.bpm < minPt.bpm) minPt = v;
+      }
+      lowestHrBpm = minPt.bpm;
+      lowestHrTimeMs = minPt.ts;
+      avgHrBpm = Math.round(overnightVitals.reduce((s, v) => s + v.bpm, 0) / overnightVitals.length);
+      avgHrvMs = Math.round(overnightVitals.reduce((s, v) => s + v.hrv, 0) / overnightVitals.length);
+      peakHrvMs = Math.max(...overnightVitals.map((v) => v.hrv));
+    }
+
+    // Group 0x6a and 0x5d into 5-minute sleep epochs across [bedtimeMs, wakeTimeMs]
+    const epochMs = 5 * 60000;
+    const startBucket = Math.floor(bedtimeMs / epochMs) * epochMs;
+    const endBucket = Math.floor(wakeTimeMs / epochMs) * epochMs;
+    const motionByBucket = new Map<number, { motionSum: number; asleepCount: number; total: number; breathVals: number[]; hrVals: number[] }>();
+    for (const r of sleepPeriodRecords) {
+      const k = Math.floor(r.ts / epochMs) * epochMs;
+      const b = motionByBucket.get(k) || { motionSum: 0, asleepCount: 0, total: 0, breathVals: [], hrVals: [] };
+      b.motionSum += r.motion;
+      if (r.sleepState >= 1) b.asleepCount += 1;
+      b.total += 1;
+      if (r.breath > 0) b.breathVals.push(r.breath);
+      if (r.hr > 0) b.hrVals.push(r.hr);
+      motionByBucket.set(k, b);
+    }
+
+    const vitalByBucket = new Map<number, { bpm: number; hrv: number }>();
+    for (const v of overnightVitals) {
+      const k = Math.floor(v.ts / epochMs) * epochMs;
+      vitalByBucket.set(k, { bpm: v.bpm, hrv: v.hrv });
+    }
+
+    const nightBaseHr = lowestHrBpm ?? restingHr ?? 52;
+    const nightAvgHrv = avgHrvMs ?? hrvRmssd ?? 65;
+
+    const hypnogram: Array<{ ts: number; stage: SleepStage }> = [];
+    const stageMins = { deep: 0, light: 0, rem: 0, awake: 0 };
+    let restlessBuckets = 0;
+    let sleepBuckets = 0;
+
+    for (let t = startBucket; t <= endBucket; t += epochMs) {
+      const progress = (t - startBucket) / Math.max(epochMs, endBucket - startBucket);
+      const mb = motionByBucket.get(t);
+      const vb = vitalByBucket.get(t);
+      const bpm = vb?.bpm ?? (mb && mb.hrVals.length > 0 ? Math.round(mb.hrVals.reduce((a, c) => a + c, 0) / mb.hrVals.length) : nightBaseHr + 4);
+      const hrv = vb?.hrv ?? nightAvgHrv;
+      const motionAvg = mb && mb.total > 0 ? mb.motionSum / mb.total : 0;
+
+      let stage: SleepStage;
+      if (motionAvg >= 3.0 || bpm >= nightBaseHr + 16) {
+        stage = 'awake';
+      } else {
+        sleepBuckets += 1;
+        if (motionAvg >= 0.8) restlessBuckets += 1;
+        // Physiological sleep stage classification (Deep early + low HR + still; REM mid/late + variable/higher HR & HRV)
+        const deepThreshold = progress < 0.55 ? nightBaseHr + 4 : nightBaseHr + 2;
+        const remHrThreshold = progress > 0.30 ? nightBaseHr + 4 : nightBaseHr + 7;
+        if (motionAvg < 0.35 && bpm <= deepThreshold && hrv >= nightAvgHrv * 0.78) {
+          stage = 'deep';
+        } else if (motionAvg < 0.5 && ((bpm >= remHrThreshold && bpm <= nightBaseHr + 14) || (progress > 0.45 && hrv >= nightAvgHrv * 1.12))) {
+          stage = 'rem';
+        } else {
+          stage = 'light';
+        }
+      }
+
+      hypnogram.push({ ts: t, stage });
+      stageMins[stage] += 5;
+    }
+
+    // Light 1-step smoothing to remove isolated 5-min flicker inside long stages
+    for (let i = 1; i < hypnogram.length - 1; i++) {
+      if (hypnogram[i - 1].stage === hypnogram[i + 1].stage && hypnogram[i].stage !== hypnogram[i - 1].stage && hypnogram[i].stage !== 'awake') {
+        stageMins[hypnogram[i].stage] -= 5;
+        hypnogram[i].stage = hypnogram[i - 1].stage;
+        stageMins[hypnogram[i].stage] += 5;
+      }
+    }
+
+    const durationMin = stageMins.deep + stageMins.light + stageMins.rem;
+    const totalMin = Math.max(5, durationMin + stageMins.awake);
+    const efficiencyPct = Math.max(0, Math.min(100, Math.round((durationMin / totalMin) * 100)));
+    const restfulnessPct = sleepBuckets > 0
+      ? Math.max(0, Math.min(100, Math.round(((sleepBuckets - restlessBuckets) / sleepBuckets) * 100)))
+      : 90;
+
+    // Oura-style Sleep Score (0 – 100)
+    const durScore = Math.min(1, durationMin / 450) * 35; // 7h30m = full 35 pts
+    const effScore = Math.min(1, efficiencyPct / 92) * 20;
+    const deepPct = durationMin > 0 ? stageMins.deep / durationMin : 0;
+    const remPct = durationMin > 0 ? stageMins.rem / durationMin : 0;
+    const deepScore = Math.min(1, deepPct / 0.18) * 15;
+    const remScore = Math.min(1, remPct / 0.22) * 15;
+    const restScore = (restfulnessPct / 100) * 10;
+    const latencyScore = latencyMin >= 5 && latencyMin <= 25 ? 5 : 3;
+    const score = Math.max(25, Math.min(100, Math.round(durScore + effScore + deepScore + remScore + restScore + latencyScore)));
+    const scoreStatus = score >= 85 ? 'Optimal' : (score >= 70 ? 'Good' : (score >= 55 ? 'Fair' : 'Pay Attention'));
+
+    sleep = {
+      score,
+      scoreStatus,
+      durationMin,
+      timeInBedMin,
+      efficiencyPct,
+      latencyMin,
+      restfulnessPct,
+      bedtimeMs,
+      wakeTimeMs,
+      lowestHrBpm,
+      lowestHrTimeMs,
+      avgHrBpm,
+      avgHrvMs,
+      peakHrvMs,
+      phases: stageMins,
+      totalEpochs: hypnogram.length,
+      hypnogram,
+      overnightVitals,
+    };
+  } else {
+    const totalSleepEpochs = sleepPhaseCounts.deep + sleepPhaseCounts.light + sleepPhaseCounts.rem + sleepPhaseCounts.awake;
+    if (sleepDurationMin > 0 || totalSleepEpochs > 0) {
+      const dur = sleepDurationMin || Math.round((totalSleepEpochs - sleepPhaseCounts.awake) * 0.5);
+      sleep = {
+        score: Math.min(100, Math.round((dur / 450) * 85)),
+        scoreStatus: dur >= 420 ? 'Optimal' : 'Good',
+        durationMin: dur,
+        timeInBedMin: dur,
+        efficiencyPct: 90,
+        latencyMin: 10,
+        restfulnessPct: 90,
+        bedtimeMs: null,
+        wakeTimeMs: null,
+        lowestHrBpm: restingHr,
+        lowestHrTimeMs: null,
+        avgHrBpm: heartRate?.avg ?? null,
+        avgHrvMs: hrvRmssd,
+        peakHrvMs: hrvRmssd,
         phases: sleepPhaseCounts,
         totalEpochs: totalSleepEpochs,
-      }
-    : null;
+        hypnogram: [],
+        overnightVitals: [],
+      };
+    }
+  }
 
   const latestTemp = tempSeries.length > 0 ? tempSeries[tempSeries.length - 1] : null;
   const heightM = profile.heightCm / 100;

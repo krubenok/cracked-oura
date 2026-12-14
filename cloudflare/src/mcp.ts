@@ -261,7 +261,24 @@ function summarizeDayCompact(
       : null,
     spo2AvgPct: s.spo2Avg,
     respiratoryRateBpm: s.breathAvg,
-    sleep: s.sleep,
+    sleep: s.sleep
+      ? {
+          score: s.sleep.score,
+          scoreStatus: s.sleep.scoreStatus,
+          durationMin: s.sleep.durationMin,
+          timeInBedMin: s.sleep.timeInBedMin,
+          efficiencyPct: s.sleep.efficiencyPct,
+          latencyMin: s.sleep.latencyMin,
+          restfulnessPct: s.sleep.restfulnessPct,
+          bedtime: s.sleep.bedtimeMs ? formatLocalTime(s.sleep.bedtimeMs, tzOffsetMin) : null,
+          wakeTime: s.sleep.wakeTimeMs ? formatLocalTime(s.sleep.wakeTimeMs, tzOffsetMin) : null,
+          lowestHrBpm: s.sleep.lowestHrBpm,
+          lowestHrTime: s.sleep.lowestHrTimeMs ? formatLocalTime(s.sleep.lowestHrTimeMs, tzOffsetMin) : null,
+          avgHrvMs: s.sleep.avgHrvMs,
+          peakHrvMs: s.sleep.peakHrvMs,
+          phasesMin: s.sleep.phases,
+        }
+      : null,
   };
 }
 
@@ -502,6 +519,30 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    name: 'get_sleep_analysis',
+    description:
+      'Get full overnight sleep analysis for a date (YYYY-MM-DD, defaults to today): Sleep Score (0-100), bedtime, wake time, total sleep duration, time in bed, efficiency %, sleep latency, restfulness %, Deep/REM/Light/Awake stage durations & percentages, respiratory rate, lowest HR nadir & timing, overnight HRV RMSSD stats, 5-minute hypnogram, and 5-minute overnight HR/HRV recovery curve.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {
+          type: 'string',
+          description: 'Wake-up date in YYYY-MM-DD format. Defaults to today.',
+        },
+        include_hypnogram: {
+          type: 'boolean',
+          description: 'Include 5-minute stage hypnogram and overnight HR/HRV curve (default true).',
+          default: true,
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
     },
   },
   {
@@ -915,6 +956,55 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     case 'get_multi_day_trends': {
       const days = Number(args.days ?? 7);
       return loadMultiDayTrends(env, days, tzOffsetMin);
+    }
+
+    case 'get_sleep_analysis': {
+      const includeHypnogram = args.include_hypnogram !== false;
+      const { summary } = await loadDaySummary(env, date);
+      const sl = summary.sleep;
+      if (!sl) {
+        return {
+          date,
+          hasSleepData: false,
+          message: 'No overnight sleep data recorded for this date yet.',
+        };
+      }
+      const dur = Math.max(1, sl.durationMin);
+      return {
+        date,
+        hasSleepData: true,
+        score: sl.score,
+        scoreStatus: sl.scoreStatus,
+        bedtime: sl.bedtimeMs ? formatLocalTime(sl.bedtimeMs, tzOffsetMin) : null,
+        wakeTime: sl.wakeTimeMs ? formatLocalTime(sl.wakeTimeMs, tzOffsetMin) : null,
+        totalSleepMin: sl.durationMin,
+        totalSleepFormatted: `${Math.floor(sl.durationMin / 60)}h ${sl.durationMin % 60}m`,
+        timeInBedMin: sl.timeInBedMin,
+        efficiencyPct: sl.efficiencyPct,
+        latencyMin: sl.latencyMin,
+        restfulnessPct: sl.restfulnessPct,
+        respiratoryRateBpm: summary.breathAvg,
+        spo2AvgPct: summary.spo2Avg,
+        recoveryVitals: {
+          lowestHrBpm: sl.lowestHrBpm,
+          lowestHrTime: sl.lowestHrTimeMs ? formatLocalTime(sl.lowestHrTimeMs, tzOffsetMin) : null,
+          avgHrBpm: sl.avgHrBpm,
+          avgHrvMs: sl.avgHrvMs,
+          peakHrvMs: sl.peakHrvMs,
+        },
+        stages: {
+          deep: { minutes: sl.phases.deep, pct: Math.round((sl.phases.deep / dur) * 100) },
+          rem: { minutes: sl.phases.rem, pct: Math.round((sl.phases.rem / dur) * 100) },
+          light: { minutes: sl.phases.light, pct: Math.round((sl.phases.light / dur) * 100) },
+          awake: { minutes: sl.phases.awake },
+        },
+        hypnogram: includeHypnogram
+          ? sl.hypnogram.map((pt) => ({ time: formatLocalTime(pt.ts, tzOffsetMin), stage: pt.stage }))
+          : undefined,
+        overnightVitals: includeHypnogram
+          ? sl.overnightVitals.map((pt) => ({ time: formatLocalTime(pt.ts, tzOffsetMin), bpm: pt.bpm, hrvMs: pt.hrv }))
+          : undefined,
+      };
     }
 
     case 'get_readiness_and_recovery': {
