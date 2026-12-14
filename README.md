@@ -150,7 +150,10 @@ npx wrangler secret put SYNC_TOKEN
 # 5. Upload a separate read-only secret for AI agents (MCP endpoint)
 npx wrangler secret put MCP_TOKEN
 
-# 6. Deploy Worker + Static Web Dashboard + MCP Server
+# 6. (Optional) Lock the web dashboard behind a passphrase + signed HttpOnly cookie
+npx wrangler secret put DASHBOARD_PASSWORD
+
+# 7. Deploy Worker + Static Web Dashboard + MCP Server
 npm run deploy
 ```
 

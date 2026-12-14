@@ -3,14 +3,14 @@ import Foundation
 
 @DependencyClient
 public struct CloudflareAPIClient: Sendable {
-    public var fetchState: @Sendable (_ baseURL: String, _ date: String?) async throws -> OuraStateResponse
+    public var fetchState: @Sendable (_ baseURL: String, _ token: String, _ date: String?) async throws -> OuraStateResponse
     public var ingest: @Sendable (_ baseURL: String, _ token: String, _ payload: IngestRequest) async throws -> IngestResponse
     public var updateProfile: @Sendable (_ baseURL: String, _ token: String, _ profile: UserProfile) async throws -> UserProfile
 }
 
 extension CloudflareAPIClient: DependencyKey {
     public static let liveValue = CloudflareAPIClient(
-        fetchState: { baseURL, date in
+        fetchState: { baseURL, token, date in
             let tzMinutes = -TimeZone.current.secondsFromGMT() / 60
             var comps = URLComponents(string: baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/state")!
             var items = [URLQueryItem(name: "tz", value: String(tzMinutes))]
@@ -20,6 +20,9 @@ extension CloudflareAPIClient: DependencyKey {
             comps.queryItems = items
 
             var req = URLRequest(url: comps.url!)
+            if !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
             req.setValue("CrackedOura-iOS/1.0", forHTTPHeaderField: "User-Agent")
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

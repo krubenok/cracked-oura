@@ -80,7 +80,7 @@ struct CrackedOuraApp: App {
         }
 
         // Refresh Home/Lock Screen widgets and active Live Activity from latest Cloudflare state
-        if let stateResp = try? await api.fetchState(workerURL, nil) {
+        if let stateResp = try? await api.fetchState(workerURL, syncToken, nil) {
             if stateResp.summary.maxRingTs > UserDefaults.standard.integer(forKey: "oura_last_ring_ts") {
                 UserDefaults.standard.set(stateResp.summary.maxRingTs, forKey: "oura_last_ring_ts")
             }

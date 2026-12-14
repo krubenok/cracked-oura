@@ -145,9 +145,10 @@ public struct AppFeature {
             case let .fetchCloudState(dateKey):
                 state.isLoadingCloud = true
                 let url = state.workerURL
+                let token = state.syncToken
                 return .run { send in
                     await send(.cloudStateResponse(
-                        Result { try await api.fetchState(url, dateKey) }
+                        Result { try await api.fetchState(url, token, dateKey) }
                     ))
                 }
 

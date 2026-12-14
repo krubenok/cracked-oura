@@ -1,5 +1,14 @@
 import { decodeDaySummary, type RawEventRow, type UserProfile } from './decoder';
 import { handleMcpRequest } from './mcp';
+import {
+  checkApiReadAuth,
+  checkBearerToken,
+  clearSessionCookie,
+  createSessionCookie,
+  hasValidSession,
+  renderLoginPage,
+  timingSafeStringEqual,
+} from './auth';
 
 interface IngestEvent {
   tag: string;
@@ -64,9 +73,7 @@ function normalizeProfile(row: { weight_lbs: number; height_feet: number; height
 }
 
 function checkBearerAuth(req: Request, env: Env): boolean {
-  if (!env.SYNC_TOKEN) return true;
-  const header = req.headers.get('Authorization') || '';
-  return header === `Bearer ${env.SYNC_TOKEN}`;
+  return checkBearerToken(req, env.SYNC_TOKEN);
 }
 
 export default {
@@ -90,8 +97,43 @@ export default {
     }
 
     try {
-      // GET /api/state?date=YYYY-MM-DD&tz=480
+      // POST /auth/login & /auth/logout (only active when DASHBOARD_PASSWORD secret is configured)
+      if (req.method === 'POST' && url.pathname === '/auth/login') {
+        if (!env.DASHBOARD_PASSWORD) {
+          return Response.redirect(new URL('/', url).toString(), 302);
+        }
+        const form = await req.formData();
+        const password = String(form.get('password') || '');
+        if (!timingSafeStringEqual(password, env.DASHBOARD_PASSWORD)) {
+          return renderLoginPage('Incorrect passphrase. Please try again.');
+        }
+        const cookie = await createSessionCookie(env, url.protocol === 'https:');
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: '/',
+            'Set-Cookie': cookie,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/auth/logout') {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: '/',
+            'Set-Cookie': clearSessionCookie(url.protocol === 'https:'),
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      // GET /api/state?date=YYYY-MM-DD&tz=480 (Bearer SYNC_TOKEN or signed dashboard session cookie)
       if (req.method === 'GET' && url.pathname === '/api/state') {
+        if (!(await checkApiReadAuth(req, env))) {
+          return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+        }
         const tzOffset = Number(url.searchParams.get('tz') ?? 480); // default PST
         const today = utcOrOffsetDate(tzOffset);
         const selectedDate = url.searchParams.get('date') || today;
@@ -318,7 +360,10 @@ export default {
         return jsonResponse({ ok: true, service: 'cracked-oura-cloudflare', now: Date.now() });
       }
 
-      // Serve static dashboard assets
+      // Serve static dashboard assets (gated by DASHBOARD_PASSWORD if configured)
+      if (env.DASHBOARD_PASSWORD && !(await hasValidSession(req, env))) {
+        return renderLoginPage();
+      }
       return env.ASSETS.fetch(req);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Internal error';

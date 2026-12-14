@@ -1,4 +1,5 @@
 import { decodeDaySummary, type RawEventRow, type UserProfile } from './decoder';
+import { timingSafeStringEqual } from './auth';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'] as const;
 const SERVER_INFO = {
@@ -55,7 +56,7 @@ function checkMcpAuth(req: Request, env: Env): boolean {
 
   const validTokens = [env.MCP_TOKEN, env.SYNC_TOKEN].filter((t): t is string => Boolean(t && t.length > 0));
   if (validTokens.length === 0) return true;
-  return validTokens.includes(provided);
+  return validTokens.some((t) => timingSafeStringEqual(provided, t));
 }
 
 function offsetDateString(tzOffsetMin: number, daysAgo = 0): string {
