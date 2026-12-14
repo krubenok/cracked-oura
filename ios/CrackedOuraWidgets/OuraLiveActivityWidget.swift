@@ -112,61 +112,42 @@ private struct LiveActivityBannerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                HStack(spacing: 6) {
-                    Circle()
-                        .strokeBorder(emerald, lineWidth: 2.5)
-                        .frame(width: 14, height: 14)
-                    Text(context.attributes.ringName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(textPrimary)
-                }
-                Spacer()
-                if let bat = context.state.batteryLevel {
-                    Text("\(bat)%")
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(emerald)
-                }
-            }
-
-            HStack(spacing: 0) {
-                bannerStat(
-                    icon: "heart.fill",
-                    color: rose,
-                    value: context.state.restingHeartRate.map { "\($0)" } ?? "—",
-                    unit: "bpm RHR"
-                )
+        HStack(spacing: 0) {
+            bannerStat(
+                emoji: "❤️",
+                value: context.state.restingHeartRate.map { "\($0)" } ?? "—"
+            )
+            Spacer()
+            bannerStat(
+                emoji: "🔥",
+                value: "\(context.state.activeCalories)"
+            )
+            Spacer()
+            bannerStat(
+                emoji: "👟",
+                value: context.state.steps.formatted()
+            )
+            if let bat = context.state.batteryLevel {
                 Spacer()
                 bannerStat(
-                    icon: "flame.fill",
-                    color: amber,
-                    value: "\(context.state.activeCalories)",
-                    unit: "active kcal"
-                )
-                Spacer()
-                bannerStat(
-                    icon: "figure.walk",
-                    color: emerald,
-                    value: context.state.steps.formatted(),
-                    unit: "steps"
+                    emoji: "🔋",
+                    value: "\(bat)%"
                 )
             }
         }
-        .padding(16)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
     }
 
-    private func bannerStat(icon: String, color: Color, value: String, unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 11)).foregroundStyle(color)
-                Text(value)
-                    .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(textPrimary)
-            }
-            Text(unit)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(textMuted)
+    private func bannerStat(emoji: String, value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(emoji)
+                .font(.system(size: 16))
+            Text(value)
+                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
     }
 }

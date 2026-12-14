@@ -122,30 +122,57 @@ struct OuraMetricsWidgetView: View {
         }
     }
 
-    // MARK: - Home Screen Small
+    // MARK: - Home Screen Small (Square · Minimal Emoji Layout)
 
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("OURA 4")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(textMuted)
-                Spacer()
-                if let bat = entry.metrics.batteryLevel {
-                    Text("\(bat)%")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(emerald)
+            emojiMetricTile(
+                emoji: "❤️",
+                value: entry.metrics.restingHeartRate.map { "\($0)" } ?? "—",
+                unit: "bpm"
+            )
+            emojiMetricTile(
+                emoji: "🔥",
+                value: "\(entry.metrics.activeCalories)",
+                unit: "kcal"
+            )
+            emojiMetricTile(
+                emoji: "👟",
+                value: entry.metrics.steps.formatted(),
+                unit: nil
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func emojiMetricTile(emoji: String, value: String, unit: String?) -> some View {
+        HStack(spacing: 10) {
+            Text(emoji)
+                .font(.system(size: 18))
+                .frame(width: 24, alignment: .center)
+
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.system(size: 21, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                if let unit, value != "—" {
+                    Text(unit)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(textMuted)
                 }
             }
 
-            Spacer(minLength: 2)
-
-            metricRow(icon: "heart.fill", color: rose, value: entry.metrics.restingHeartRate.map { "\($0) bpm" } ?? "—", label: "Resting")
-            metricRow(icon: "flame.fill", color: amber, value: "\(entry.metrics.activeCalories) kcal", label: "Active")
-            metricRow(icon: "figure.walk", color: emerald, value: entry.metrics.steps.formatted(), label: "Steps")
+            Spacer(minLength: 0)
         }
-        .padding(2)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(tileBg)
+        )
     }
 
     // MARK: - Home Screen Medium
