@@ -196,13 +196,26 @@ export function decodeDaySummary(
         (b[10] & 1) | (b[4] << 3) | ((b[13] >> 5) & 6),
         (b[11] & 1) | (b[5] << 3) | ((b[13] >> 3) & 6),
       ];
-      const hrBpm: number[] = [];
+      const validRawBpms: number[] = [];
       for (const ibi of rawIbis) {
         if (ibi >= 300 && ibi <= 2000) {
-          allIbis.push(ibi);
+          validRawBpms.push(Math.round(60000 / ibi));
+        }
+      }
+      // Reject single-beat optical motion/sleep artifacts (>35 bpm away from packet median)
+      let hrBpm: number[] = [];
+      if (validRawBpms.length > 0) {
+        const sorted = [...validRawBpms].sort((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)];
+        hrBpm = validRawBpms.filter((b) => Math.abs(b - median) <= 35);
+      }
+      for (const ibi of rawIbis) {
+        if (ibi >= 300 && ibi <= 2000) {
           const bpm = Math.round(60000 / ibi);
-          hrBpm.push(bpm);
-          allHrBpms.push(bpm);
+          if (hrBpm.includes(bpm)) {
+            allIbis.push(ibi);
+            allHrBpms.push(bpm);
+          }
         }
       }
       if (hrBpm.length > 0) {
@@ -331,15 +344,29 @@ export function decodeDaySummary(
   const activeKcal = Math.round(activeKcalPerKg * profile.weightKg);
   const totalKcal = Math.round(totalKcalPerKg * profile.weightKg);
 
-  // WHOOP-style logarithmic Day Strain (0.0 – 21.0) combining metabolic, vigorous & cardio load
+  // WHOOP-style logarithmic Day Strain (0.0 – 21.0) combining metabolic, vigorous & time-weighted cardio load.
+  // Aggregate HR into 1-minute buckets (by median BPM) so high-frequency overnight IBI packets (20k+ beats)
+  // and single-beat PPG glitches never inflate strain.
   const vigorousMin = highIntensitySeconds / 60;
   let cardioLoad = 0;
-  if (allHrBpms.length > 0) {
-    const maxHrEst = Math.max(188, Math.max(...allHrBpms));
-    for (const bpm of allHrBpms) {
+  if (hrSeries.length > 0) {
+    const minuteBuckets = new Map<number, number[]>();
+    for (const pt of hrSeries) {
+      const minKey = Math.floor(pt.ts / 60000);
+      const arr = minuteBuckets.get(minKey) || [];
+      arr.push(pt.bpm);
+      minuteBuckets.set(minKey, arr);
+    }
+    const minuteMedians: number[] = [];
+    for (const bpms of minuteBuckets.values()) {
+      const sorted = bpms.sort((a, b) => a - b);
+      minuteMedians.push(sorted[Math.floor(sorted.length / 2)]);
+    }
+    const maxHrEst = Math.max(188, Math.min(210, Math.max(...minuteMedians, 0)));
+    for (const bpm of minuteMedians) {
       const pct = bpm / maxHrEst;
-      if (pct >= 0.90) cardioLoad += 8;
-      else if (pct >= 0.80) cardioLoad += 5;
+      if (pct >= 0.90) cardioLoad += 8.0;
+      else if (pct >= 0.80) cardioLoad += 5.0;
       else if (pct >= 0.70) cardioLoad += 2.5;
       else if (pct >= 0.60) cardioLoad += 1.0;
     }
@@ -347,8 +374,8 @@ export function decodeDaySummary(
   const rawStrainLoad =
     activeKcal * 0.45 +
     vigorousMin * 6.5 +
-    cardioLoad * 1.2 +
-    Math.max(0, peakMet - 3.0) * 8;
+    cardioLoad * 3.0 +
+    Math.max(0, peakMet - 3.0) * 6;
   const strainScore = rows.length > 0
     ? Number(Math.min(21.0, Math.max(0.0, 21.0 * (Math.log1p(rawStrainLoad / 45) / Math.log1p(45)))).toFixed(1))
     : 0.0;
