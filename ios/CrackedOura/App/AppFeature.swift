@@ -8,6 +8,7 @@ public struct AppFeature {
         public var selectedDate: Date = Date()
         public var todayKey: String = DateFormatter.dayKey.string(from: Date())
         public var summary: DaySummary = .empty
+        public var tags: [UserTag] = []
         public var ring: RingInfo?
         public var profile: UserProfile = .default
         public var bleStatus: OuraBLEStatus = .idle
@@ -156,6 +157,7 @@ public struct AppFeature {
                 state.profile = resp.profile
                 state.ring = resp.ring
                 state.summary = resp.summary
+                state.tags = resp.tags ?? []
                 state.errorMessage = nil
 
                 if resp.summary.maxRingTs > state.lastSyncedRingTs {

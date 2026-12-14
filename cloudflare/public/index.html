@@ -385,6 +385,72 @@
     }
     .chart-hit { cursor: crosshair; }
 
+    /* Journal & Tags Timeline Card */
+    .journal-section {
+      margin-bottom: 22px;
+    }
+    .journal-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+    .journal-item {
+      display: grid;
+      grid-template-columns: 74px 16px minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+      padding: 12px 0;
+    }
+    .journal-item + .journal-item {
+      border-top: 1px solid var(--border);
+    }
+    .journal-time {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      padding-top: 2px;
+    }
+    .journal-rail {
+      display: flex;
+      justify-content: center;
+      padding-top: 6px;
+    }
+    .journal-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #94a3b8;
+    }
+    .journal-dot.workout { background: #d97706; }
+    .journal-dot.nutrition { background: #059669; }
+    .journal-dot.recovery { background: #0284c7; }
+    .journal-dot.sleep { background: #4f46e5; }
+    .journal-dot.stress { background: #e11d48; }
+    .journal-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .journal-label {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .journal-notes {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 3px;
+      line-height: 1.45;
+    }
+    .journal-source {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--faint);
+      margin-left: auto;
+    }
+
     .sleep-bar {
       height: 10px;
       border-radius: 999px;
@@ -726,6 +792,19 @@
               <div id="valSleepDur" class="sm-v">—</div>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Journal & Agent Tags Timeline -->
+    <section id="journalSection" class="journal-section" style="display:none">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Journal &amp; Tags</span>
+          <span id="journalCount" class="card-note">0 entries</span>
+        </div>
+        <div class="card-body">
+          <div id="journalList" class="journal-list"></div>
         </div>
       </div>
     </section>
@@ -1310,6 +1389,32 @@
         $('sleepStatusChip').textContent = 'Overnight';
         $('sleepStatusChip').className = 'chip';
         $('sleepBody').innerHTML = '<div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>';
+      }
+
+      // Journal & Tags
+      const tags = Array.isArray(snap.tags) ? snap.tags : [];
+      const jSec = $('journalSection');
+      if (tags.length > 0) {
+        jSec.style.display = 'block';
+        $('journalCount').textContent = `${tags.length} ${tags.length === 1 ? 'entry' : 'entries'}`;
+        const esc = (str) => String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const chipClass = (cat) => cat === 'workout' ? 'amber' : (cat === 'nutrition' ? 'green' : (cat === 'recovery' ? 'blue' : (cat === 'stress' ? 'rose' : '')));
+        $('journalList').innerHTML = tags.map((t) => `
+          <div class="journal-item">
+            <div class="journal-time">${formatClock(t.eventTimeMs)}</div>
+            <div class="journal-rail"><span class="journal-dot ${esc(t.category)}"></span></div>
+            <div>
+              <div class="journal-head">
+                <span class="journal-label">${esc(t.label)}</span>
+                <span class="chip ${chipClass(t.category)}">${esc(t.category)}</span>
+                ${t.source ? `<span class="journal-source">${esc(t.source)}</span>` : ''}
+              </div>
+              ${t.notes ? `<div class="journal-notes">${esc(t.notes)}</div>` : ''}
+            </div>
+          </div>
+        `).join('');
+      } else {
+        jSec.style.display = 'none';
       }
 
       // Highlights

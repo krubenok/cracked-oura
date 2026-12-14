@@ -2,6 +2,18 @@ import Foundation
 
 // MARK: - API Response Models (Matches Cloudflare Worker /api/state)
 
+public struct UserTag: Codable, Equatable, Identifiable, Sendable {
+    public let id: Int
+    public let dayKey: String
+    public let eventTimeMs: Double
+    public let label: String
+    public let category: String
+    public let notes: String?
+    public let source: String?
+
+    public var date: Date { Date(timeIntervalSince1970: eventTimeMs / 1000.0) }
+}
+
 public struct OuraStateResponse: Codable, Equatable, Sendable {
     public let mode: String?
     public let today: String
@@ -9,6 +21,7 @@ public struct OuraStateResponse: Codable, Equatable, Sendable {
     public let profile: UserProfile
     public let ring: RingInfo
     public let summary: DaySummary
+    public let tags: [UserTag]?
 }
 
 public struct UserProfile: Codable, Equatable, Sendable {

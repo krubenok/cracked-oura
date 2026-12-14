@@ -97,7 +97,7 @@ export default {
         const selectedDate = url.searchParams.get('date') || today;
         const ringId = url.searchParams.get('ringId') || '0x59';
 
-        const [profileRow, statusRow, datesRes, dayEventsRes, metaRes] = await Promise.all([
+        const [profileRow, statusRow, datesRes, dayEventsRes, metaRes, tagsRes] = await Promise.all([
           env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
             .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
           env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
@@ -112,6 +112,17 @@ export default {
           env.DB.prepare('SELECT COUNT(*) as total, COALESCE(MAX(ring_ts), 0) as max_ts FROM ring_events WHERE ring_id = ?')
             .bind(ringId)
             .first<{ total: number; max_ts: number }>(),
+          env.DB.prepare('SELECT id, day_key, event_time_ms, label, category, notes, source FROM user_tags WHERE day_key = ? ORDER BY event_time_ms ASC')
+            .bind(selectedDate)
+            .all<{
+              id: number;
+              day_key: string;
+              event_time_ms: number;
+              label: string;
+              category: string;
+              notes: string | null;
+              source: string;
+            }>(),
         ]);
 
         const profile = normalizeProfile(profileRow);
@@ -157,6 +168,16 @@ export default {
           },
         };
 
+        const tags = (tagsRes.results || []).map((t) => ({
+          id: t.id,
+          dayKey: t.day_key,
+          eventTimeMs: t.event_time_ms,
+          label: t.label,
+          category: t.category,
+          notes: t.notes,
+          source: t.source,
+        }));
+
         return jsonResponse({
           mode: 'cloudflare',
           today,
@@ -164,6 +185,7 @@ export default {
           profile,
           ring,
           summary,
+          tags,
         });
       }
 

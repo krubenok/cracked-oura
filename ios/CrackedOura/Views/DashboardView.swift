@@ -25,6 +25,9 @@ struct DashboardView: View {
                     ChartsSectionView(summary: store.summary) {
                         Task { await HapticsClient.liveValue.selectionTick() }
                     }
+                    if !store.tags.isEmpty {
+                        journalCard
+                    }
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
@@ -407,6 +410,88 @@ struct DashboardView: View {
             .frame(height: 5)
         }
         .editorialCard(padding: 15)
+    }
+
+    // MARK: - Journal & Agent Tags Timeline
+
+    private var journalCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Journal & Tags")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Text("\(store.tags.count) \(store.tags.count == 1 ? "entry" : "entries")")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(store.tags.enumerated()), id: \.element.id) { idx, tag in
+                    if idx > 0 {
+                        Divider()
+                            .overlay(Theme.border)
+                            .padding(.vertical, 10)
+                    }
+
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(tag.date.formatted(date: .omitted, time: .shortened))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.textMuted)
+                            .frame(width: 56, alignment: .leading)
+                            .padding(.top, 2)
+
+                        Circle()
+                            .fill(tagAccentColor(for: tag.category))
+                            .frame(width: 8, height: 8)
+                            .padding(.top, 5)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .center, spacing: 6) {
+                                Text(tag.label)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(Theme.textPrimary)
+                                Spacer(minLength: 4)
+                                Text(tag.category)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(tagAccentColor(for: tag.category))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(tagAccentSoftColor(for: tag.category)))
+                            }
+
+                            if let notes = tag.notes, !notes.isEmpty {
+                                Text(notes)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.textMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .editorialCard()
+    }
+
+    private func tagAccentColor(for category: String) -> Color {
+        switch category.lowercased() {
+        case "workout": return Theme.amber
+        case "nutrition": return Theme.emerald
+        case "recovery": return Theme.blue
+        case "stress": return Theme.rose
+        default: return Theme.textMuted
+        }
+    }
+
+    private func tagAccentSoftColor(for category: String) -> Color {
+        switch category.lowercased() {
+        case "workout": return Theme.amberSoft
+        case "nutrition": return Theme.emeraldSoft
+        case "recovery": return Theme.blueSoft
+        case "stress": return Theme.roseSoft
+        default: return Theme.surfaceSubtle
+        }
     }
 
     // MARK: - Helpers
