@@ -1,0 +1,387 @@
+import ComposableArchitecture
+import SwiftUI
+
+struct DashboardView: View {
+    @Bindable var store: StoreOf<AppFeature>
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
+    var body: some View {
+        ZStack {
+            Theme.canvas.ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 18) {
+                    headerBar
+                    dateNavigator
+                    if let err = store.errorMessage {
+                        errorBanner(err)
+                    }
+                    kpiGrid
+                    ChartsSectionView(summary: store.summary) {
+                        Task { await HapticsClient.liveValue.selectionTick() }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 40)
+            }
+            .refreshable {
+                store.send(.pullToRefresh)
+            }
+        }
+        .onAppear {
+            store.send(.onAppear)
+        }
+        .sheet(isPresented: $store.showSettings) {
+            SettingsSheetView(store: store)
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(24)
+        }
+        .sheet(isPresented: $store.showCalendarSheet) {
+            calendarSheet
+                .presentationDetents([.medium])
+                .presentationCornerRadius(24)
+        }
+    }
+
+    // MARK: - Header with 3D Brushed Titanium Ring
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            BrushedTitaniumRingView(size: 56)
+                .frame(width: 56, height: 56)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Oura Ring 4")
+                    .font(.system(size: 21, weight: .semibold, design: .default))
+                    .tracking(-0.4)
+                    .foregroundStyle(Theme.textPrimary)
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(store.isSyncing ? 1.25 : 1.0)
+                        .animation(store.isSyncing ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true) : .default, value: store.isSyncing)
+
+                    Text(statusSubtitle)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+
+            Spacer()
+
+            // Pin Live Activity to Lock Screen & Dynamic Island
+            Button {
+                store.send(.toggleLiveActivity)
+            } label: {
+                Image(systemName: store.isLiveActivityActive ? "waveform.circle.fill" : "waveform.circle")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(store.isLiveActivityActive ? Theme.emerald : Theme.textSecondary)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Theme.surface).overlay(Circle().strokeBorder(Theme.border)))
+            }
+            .accessibilityLabel("Toggle Live Activity")
+
+            // Settings
+            Button {
+                store.send(.setSettingsPresented(true))
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Theme.surface).overlay(Circle().strokeBorder(Theme.border)))
+            }
+            .accessibilityLabel("Settings")
+        }
+    }
+
+    // MARK: - Date Navigator
+
+    private var dateNavigator: some View {
+        HStack {
+            Button {
+                store.send(.previousDay)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 34, height: 34)
+            }
+
+            Spacer()
+
+            Button {
+                store.send(.setCalendarPresented(true))
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                    Text(store.isViewingToday ? "Today · \(DateFormatter.friendlyDay.string(from: store.selectedDate))" : DateFormatter.friendlyDay.string(from: store.selectedDate))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                }
+            }
+
+            Spacer()
+
+            if !store.isViewingToday {
+                Button {
+                    store.send(.jumpToToday)
+                } label: {
+                    Text("Today")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.emerald)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.emeraldSoft))
+                }
+                .padding(.trailing, 4)
+            }
+
+            Button {
+                store.send(.nextDay)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(store.isViewingToday ? Theme.textFaint : Theme.textSecondary)
+                    .frame(width: 34, height: 34)
+            }
+            .disabled(store.isViewingToday)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            Capsule()
+                .fill(Theme.surface)
+                .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.025), radius: 4, y: 1)
+        )
+    }
+
+    // MARK: - 6 Editorial KPI Bento Cards
+
+    private var kpiGrid: some View {
+        LazyVGrid(columns: columns, spacing: 12) {
+            kpiCard(
+                label: "RESTING HR",
+                chip: store.summary.heartRate.map { "\($0.min)–\($0.max)" } ?? "—",
+                chipColor: Theme.rose,
+                chipBg: Theme.roseSoft,
+                value: (store.summary.heartRate?.resting ?? store.summary.heartRate?.min).map { "\($0)" } ?? "—",
+                unit: "bpm",
+                sub: store.summary.heartRate.map { "Latest \($0.latest) · Avg \($0.avg)" } ?? "Sampling PPG"
+            )
+
+            kpiCard(
+                label: "HRV (RMSSD)",
+                chip: "Recovery",
+                chipColor: Theme.blue,
+                chipBg: Theme.blueSoft,
+                value: store.summary.hrvRmssd.map { "\($0)" } ?? "—",
+                unit: "ms",
+                sub: (store.summary.hrvRmssd ?? 0) >= 50 ? "Strong balance" : "Beat variability"
+            )
+
+            kpiCard(
+                label: "STEPS",
+                chip: String(format: "%.2f mi", store.summary.estDistanceMiles),
+                chipColor: Theme.emerald,
+                chipBg: Theme.emeraldSoft,
+                value: store.summary.totalSteps.formatted(),
+                unit: "",
+                sub: String(format: "%.1f min active", Double(store.summary.activeSeconds) / 60.0)
+            )
+
+            kpiCard(
+                label: "ACTIVE BURN",
+                chip: String(format: "%.1f MET", store.summary.peakMet),
+                chipColor: Theme.amber,
+                chipBg: Theme.amberSoft,
+                value: "\(store.summary.activeKcal)",
+                unit: "kcal",
+                sub: "\(store.summary.totalKcal) kcal total"
+            )
+
+            kpiCard(
+                label: "SKIN TEMP",
+                chip: store.summary.latestTemp.map { String(format: "%.1f°C", $0.maxC) } ?? "—",
+                chipColor: Theme.textMuted,
+                chipBg: Theme.surfaceSubtle,
+                value: store.summary.latestTemp.map { String(format: "%.1f", $0.maxF) } ?? "—",
+                unit: "°F",
+                sub: "\(store.summary.tempSeries.count) readings"
+            )
+
+            batteryCard
+        }
+        .animation(Theme.spring, value: store.summary.totalSteps)
+        .animation(Theme.spring, value: store.summary.activeKcal)
+    }
+
+    private func kpiCard(
+        label: String,
+        chip: String,
+        chipColor: Color,
+        chipBg: Color,
+        value: String,
+        unit: String,
+        sub: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(Theme.textMuted)
+                Spacer(minLength: 4)
+                Text(chip)
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(chipColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(chipBg))
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Theme.textPrimary)
+                    .contentTransition(.numericText())
+                if !unit.isEmpty && value != "—" {
+                    Text(unit)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+
+            Text(sub)
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Theme.textMuted)
+                .lineLimit(1)
+        }
+        .editorialCard(padding: 15)
+    }
+
+    private var batteryCard: some View {
+        let level = store.ring?.battery?.level
+        let onCharger = store.ring?.advFlags?.onCharger ?? false
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("BATTERY")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(Theme.textMuted)
+                Spacer()
+                Text(onCharger ? "Charging" : "On Finger")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(onCharger ? Theme.emerald : Theme.textMuted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(onCharger ? Theme.emeraldSoft : Theme.surfaceSubtle))
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(level.map { "\($0)" } ?? "—")
+                    .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Theme.textPrimary)
+                    .contentTransition(.numericText())
+                if level != nil {
+                    Text("%")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(red: 0.89, green: 0.91, blue: 0.94))
+                    Capsule().fill(Theme.emerald)
+                        .frame(width: geo.size.width * CGFloat(level ?? 0) / 100.0)
+                        .animation(Theme.spring, value: level)
+                }
+            }
+            .frame(height: 5)
+        }
+        .editorialCard(padding: 15)
+    }
+
+    // MARK: - Helpers
+
+    private var statusDotColor: Color {
+        switch store.bleStatus {
+        case .synced: return Theme.emerald
+        case .scanning, .connecting, .authenticating, .syncing: return Theme.blue
+        case .error: return Theme.amber
+        case .idle: return store.ring?.lastSyncAt != nil ? Theme.emerald : Theme.textFaint
+        }
+    }
+
+    private var statusSubtitle: String {
+        switch store.bleStatus {
+        case .scanning: return "Searching for Ring 0x\(store.lockedRingTag)…"
+        case .connecting: return "Connecting over Bluetooth…"
+        case .authenticating: return "Authenticating AES session…"
+        case .syncing(let n): return "Syncing ring (\(n) events)…"
+        case .synced(_, let n): return n > 0 ? "Synced \(n) new events" : "Up to date"
+        case .error: return "Cloud synced · Ring out of range"
+        case .idle: return "\(Int(store.profile.weightLbs)) lbs · \(store.profile.heightFeet)'\(store.profile.heightInches)\""
+        }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.amber)
+            Text(message)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer()
+            Button {
+                store.send(.dismissError)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Theme.textMuted)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.amberSoft)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.amber.opacity(0.3)))
+        )
+    }
+
+    private var calendarSheet: some View {
+        NavigationStack {
+            DatePicker(
+                "Select Date",
+                selection: Binding(
+                    get: { store.selectedDate },
+                    set: { store.send(.selectDate($0)) }
+                ),
+                in: ...Date(),
+                displayedComponents: .date
+            )
+            .datePickerStyle(.graphical)
+            .tint(Theme.emerald)
+            .padding()
+            .navigationTitle("History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { store.send(.setCalendarPresented(false)) }
+                }
+            }
+        }
+    }
+}

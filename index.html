@@ -1,0 +1,1285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Oura Ring 4 · Personal Health Dashboard</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.14);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+      --text: #0f172a;
+      --text-2: #334155;
+      --muted: #64748b;
+      --faint: #94a3b8;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --blue: #0284c7;
+      --blue-soft: #f0f9ff;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --coral: #e11d48;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    .app {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 36px 24px 72px;
+    }
+
+    /* Top Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+
+    .identity {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .ring-3d-wrap {
+      width: 60px;
+      height: 60px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+    }
+    canvas#ring3d {
+      width: 60px;
+      height: 60px;
+      display: block;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--text);
+    }
+
+    .profile-line {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .date-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 6px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .date-nav button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-size: 15px;
+      font-weight: 500;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .date-nav button:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+    .date-nav button:disabled {
+      opacity: 0.32;
+      cursor: not-allowed;
+    }
+
+    .date-nav input[type="date"] {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 4px 6px;
+      outline: none;
+      cursor: pointer;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .today-btn {
+      width: auto !important;
+      padding: 0 9px !important;
+      font-size: 11.5px !important;
+      font-weight: 600 !important;
+      border-radius: 999px !important;
+      color: var(--emerald) !important;
+      background: var(--emerald-soft) !important;
+    }
+
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-2);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--faint);
+      flex-shrink: 0;
+    }
+    .dot.live { background: var(--emerald); }
+    .dot.busy {
+      background: var(--blue);
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    .dot.warn { background: var(--amber); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    /* KPI Grid (3x2 clean balance) */
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .kpis { grid-template-columns: 1fr; } }
+
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .kpi-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .chip {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .chip.green {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border-color: var(--emerald-border);
+    }
+    .chip.amber {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: #fde68a;
+    }
+
+    .chip.rose {
+      background: #fff1f2;
+      color: var(--coral);
+      border-color: #fecdd3;
+    }
+    .chip.blue {
+      background: var(--blue-soft);
+      color: var(--blue);
+      border-color: #bae6fd;
+    }
+
+    .sleep-bar {
+      height: 10px;
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+      background: #e2e8f0;
+      margin: 12px 0 8px;
+    }
+    .sleep-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .sm-k { font-size: 11.5px; color: var(--muted); }
+    .sm-v { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+
+    .kpi-value {
+      font-size: 34px;
+      font-weight: 650;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .kpi-unit {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--muted);
+      margin-left: 3px;
+    }
+
+    .kpi-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-track {
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--emerald);
+      border-radius: 999px;
+      transition: width 0.4s ease;
+    }
+
+    /* Charts Grid */
+    .charts {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      gap: 18px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .card-head {
+      padding: 18px 22px 14px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--text);
+    }
+
+    .card-note {
+      font-size: 12.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .card-body {
+      padding: 4px 22px 22px;
+    }
+
+    .legend {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+    }
+
+    /* Activity Summary Strip */
+    .highlights {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+    }
+    @media (max-width: 760px) { .highlights { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .hl-cell {
+      background: var(--surface);
+      padding: 18px 22px;
+    }
+    .hl-k {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .hl-v {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .empty {
+      padding: 40px 16px;
+      text-align: center;
+      color: var(--faint);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="identity">
+        <div class="ring-3d-wrap" aria-label="Rotating 3D Oura Ring 4">
+          <canvas id="ring3d" width="104" height="104"></canvas>
+        </div>
+        <div>
+          <h1>Oura Ring 4</h1>
+          <div id="profileLine" class="profile-line">195 lbs · 6'1" · Local Bluetooth Sync</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="date-nav" aria-label="Select date">
+          <button id="btnPrevDay" type="button" title="Previous day" aria-label="Previous day">‹</button>
+          <input id="datePicker" type="date" aria-label="Choose date" />
+          <button id="btnNextDay" type="button" title="Next day" aria-label="Next day">›</button>
+          <button id="btnToday" type="button" class="today-btn" style="display:none">Today</button>
+        </div>
+        <div class="sync-pill">
+          <span id="syncDot" class="dot busy"></span>
+          <span id="syncText">Connecting to ring…</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Primary Health Metrics (3x2) -->
+    <section class="kpis">
+      <div class="kpi">
+        <div class="kpi-head">
+          <span class="kpi-label">Heart Rate</span>
+          <span id="hrRangeChip" class="chip rose">—</span>
+        </div>
+        <div id="valHr" class="kpi-value">—</div>
+        <div id="subHr" class="kpi-sub">Waiting for optical HR reading</div>
+      </div>
+
+      <div class="kpi">
+        <div class="kpi-head">
+          <span class="kpi-label">HRV (RMSSD)</span>
+          <span id="hrvChip" class="chip blue">Recovery</span>
+        </div>
+        <div id="valHrv" class="kpi-value">—</div>
+        <div id="subHrv" class="kpi-sub">Beat-to-beat variability</div>
+      </div>
+
+      <div class="kpi">
+        <div class="kpi-head">
+          <span class="kpi-label">Steps</span>
+          <span id="distChip" class="chip">0.00 mi</span>
+        </div>
+        <div id="valSteps" class="kpi-value">0</div>
+        <div id="subSteps" class="kpi-sub">0.0 min active movement</div>
+      </div>
+
+      <div class="kpi">
+        <div class="kpi-head">
+          <span class="kpi-label">Active Burn</span>
+          <span id="peakMetChip" class="chip amber">1.0 MET peak</span>
+        </div>
+        <div id="valActiveCal" class="kpi-value">0<span class="kpi-unit">kcal</span></div>
+        <div id="subTotalCal" class="kpi-sub">0 kcal total burn</div>
+      </div>
+
+      <div class="kpi">
+        <div class="kpi-head">
+          <span class="kpi-label">Skin Temperature</span>
+          <span id="tempChip" class="chip">—</span>
+        </div>
+        <div id="valTemp" class="kpi-value">—</div>
+        <div id="subTemp" class="kpi-sub">Waiting for sensor reading</div>
+      </div>
+
+      <div class="kpi">
+        <div class="kpi-head">
+          <span class="kpi-label">Battery</span>
+          <span id="dockChip" class="chip">—</span>
+        </div>
+        <div id="valBattery" class="kpi-value">—</div>
+        <div class="progress-track"><div id="batFill" class="progress-fill" style="width:0%"></div></div>
+        <div id="subBattery" class="kpi-sub">Syncing automatically</div>
+      </div>
+    </section>
+
+    <!-- Row 1 Charts: Heart Rate & Activity -->
+    <section class="charts">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Heart Rate Timeline</span>
+          <span id="hrChartNote" class="card-note">BPM over time</span>
+        </div>
+        <div class="card-body">
+          <div id="hrChart"><div class="empty">Waiting for heart rate readings…</div></div>
+          <div id="hrFooter" class="legend"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Movement &amp; Effort Intensity</span>
+          <span id="activitySummaryNote" class="card-note">30-second intervals</span>
+        </div>
+        <div class="card-body">
+          <div id="activityChart"><div class="empty">Waiting for activity data…</div></div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:#d97706"></span>Vigorous / Sprint</span>
+            <span class="legend-item"><span class="swatch" style="background:#059669"></span>Walking</span>
+            <span class="legend-item"><span class="swatch" style="background:#cbd5e1"></span>Resting / Light</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Row 2 Charts: Skin Temp & Overnight Biometrics -->
+    <section class="charts">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Skin Temperature</span>
+          <span id="tempRangeNote" class="card-note">°F over time</span>
+        </div>
+        <div class="card-body">
+          <div id="tempChart"><div class="empty">Waiting for temperature data…</div></div>
+          <div id="tempFooter" class="legend"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Sleep &amp; Overnight Biometrics</span>
+          <span id="sleepStatusChip" class="chip">Overnight</span>
+        </div>
+        <div class="card-body">
+          <div id="sleepBody">
+            <div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>
+          </div>
+          <div class="sleep-metrics">
+            <div>
+              <div class="sm-k">Blood Oxygen</div>
+              <div id="valSpo2" class="sm-v">—</div>
+            </div>
+            <div>
+              <div class="sm-k">Respiratory Rate</div>
+              <div id="valBreath" class="sm-v">—</div>
+            </div>
+            <div>
+              <div class="sm-k">Sleep Duration</div>
+              <div id="valSleepDur" class="sm-v">—</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Friendly Session Breakdown -->
+    <section class="highlights">
+      <div class="hl-cell">
+        <div class="hl-k">Vigorous Effort</div>
+        <div id="hlVigorous" class="hl-v">0 sec</div>
+      </div>
+      <div class="hl-cell">
+        <div class="hl-k">Walking &amp; Active Time</div>
+        <div id="hlActive" class="hl-v">0.0 min</div>
+      </div>
+      <div class="hl-cell">
+        <div class="hl-k">Recorded MET Levels</div>
+        <div id="hlMets" class="hl-v">—</div>
+      </div>
+      <div class="hl-cell">
+        <div class="hl-k">Ring Firmware</div>
+        <div id="hlFirmware" class="hl-v">v2.7.0</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let latestSnap = null;
+    let selectedDate = null; // null means follow today live
+
+    function shiftDateStr(dateStr, deltaDays) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(y, m - 1, d + deltaDays);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    }
+
+    async function loadDate(dateStr) {
+      const today = latestSnap?.today;
+      selectedDate = (dateStr && dateStr !== today) ? dateStr : null;
+      const url = selectedDate ? `/api/state?date=${encodeURIComponent(selectedDate)}` : '/api/state';
+      const res = await fetch(url);
+      const snap = await res.json();
+      render(snap);
+    }
+
+    function formatAge(ts) {
+      if (!ts) return null;
+      const s = Math.max(0, (Date.now() - ts) / 1000);
+      if (s < 10) return 'just now';
+      if (s < 60) return `${Math.round(s)}s ago`;
+      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+      return `${Math.floor(s / 3600)}h ago`;
+    }
+
+    function formatClock(ms) {
+      const d = new Date(ms);
+      return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+
+    function ringTsToWallMs(ringTs, snap) {
+      const maxTs = snap?.summary?.maxRingTs || ringTs;
+      const anchorMs = snap?.ring?.lastSyncAt || (snap?.summary?.motionEvents?.slice(-1)[0]?.ts) || Date.now();
+      return anchorMs - Math.max(0, maxTs - ringTs) * 100;
+    }
+
+    function renderHrChart(hr, snap) {
+      const container = $('hrChart');
+      const series = hr?.series || [];
+      if (series.length === 0) {
+        container.innerHTML = '<div class="empty">No heart rate readings yet for this day.</div>';
+        $('hrFooter').innerHTML = '';
+        return;
+      }
+
+      const vals = series.map((p) => p.bpm);
+      const lo = Math.max(40, Math.floor((Math.min(...vals) - 10) / 10) * 10);
+      const hi = Math.min(210, Math.ceil((Math.max(...vals) + 10) / 10) * 10);
+      const span = Math.max(20, hi - lo);
+
+      const w = 540, h = 205;
+      const padLeft = 46, padRight = 14, padTop = 14, padBot = 34;
+      const chartW = w - padLeft - padRight;
+      const chartH = h - padTop - padBot;
+
+      const yTicks = [lo, Math.round(lo + span / 3), Math.round(lo + (2 * span) / 3), hi];
+      const gridAndY = yTicks.map((v, idx) => {
+        const y = padTop + chartH - ((v - lo) / span) * chartH;
+        const isBot = idx === 0;
+        return `
+          <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${w - padRight}" y2="${y.toFixed(1)}"
+                stroke="${isBot ? '#cbd5e1' : '#e2e8f0'}" ${isBot ? '' : 'stroke-dasharray="3 3"'} stroke-width="1" />
+          <text x="${padLeft - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end"
+                fill="#64748b" font-size="10.5" font-family="-apple-system, sans-serif">${v}</text>
+        `;
+      }).join('');
+
+      const yTitle = `<text x="12" y="${(padTop + chartH / 2).toFixed(1)}" text-anchor="middle"
+        transform="rotate(-90 12 ${(padTop + chartH / 2).toFixed(1)})"
+        fill="#64748b" font-size="10.5" font-weight="600" letter-spacing="0.04em" font-family="-apple-system, sans-serif">BPM</text>`;
+
+      const pts = series.map((p, i) => {
+        const x = series.length === 1 ? padLeft + chartW / 2 : padLeft + (i / (series.length - 1)) * chartW;
+        const y = padTop + chartH - ((p.bpm - lo) / span) * chartH;
+        return { x, y, p, clock: formatClock(p.ts || ringTsToWallMs(p.ringTs, snap)) };
+      });
+
+      const linePts = pts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+      const areaPath = pts.length > 1
+        ? `M ${pts[0].x.toFixed(1)},${padTop + chartH} L ${pts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' L ')} L ${pts[pts.length - 1].x.toFixed(1)},${padTop + chartH} Z`
+        : '';
+
+      const dots = pts.map((pt) =>
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="#ffffff" stroke="#e11d48" stroke-width="2"><title>${pt.clock} · ${pt.p.bpm} bpm (${pt.p.min}–${pt.p.max} bpm)</title></circle>`
+      ).join('');
+
+      const xIdx = series.length === 1 ? [0] : (series.length <= 3 ? [0, series.length - 1] : [0, Math.round((series.length - 1) * 0.33), Math.round((series.length - 1) * 0.66), series.length - 1]);
+      const xLabels = Array.from(new Set(xIdx)).map((i) => `
+        <line x1="${pts[i].x.toFixed(1)}" y1="${padTop + chartH}" x2="${pts[i].x.toFixed(1)}" y2="${padTop + chartH + 4}" stroke="#cbd5e1" stroke-width="1" />
+        <text x="${pts[i].x.toFixed(1)}" y="${padTop + chartH + 17}" text-anchor="middle"
+              fill="#64748b" font-size="10.5" font-family="-apple-system, sans-serif">${pts[i].clock}</text>
+      `).join('');
+
+      const xTitle = `<text x="${(padLeft + chartW / 2).toFixed(1)}" y="${h - 2}" text-anchor="middle"
+        fill="#94a3b8" font-size="10" font-weight="500" font-family="-apple-system, sans-serif">Time</text>`;
+
+      container.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="display:block">
+          <defs>
+            <linearGradient id="hrGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#e11d48" stop-opacity="0.16" />
+              <stop offset="100%" stop-color="#e11d48" stop-opacity="0.0" />
+            </linearGradient>
+          </defs>
+          ${gridAndY}
+          ${yTitle}
+          <line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + chartH}" stroke="#cbd5e1" stroke-width="1" />
+          ${areaPath ? `<path d="${areaPath}" fill="url(#hrGrad)" />` : ''}
+          ${pts.length > 1 ? `<polyline fill="none" stroke="#e11d48" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${linePts}" />` : ''}
+          ${dots}
+          ${xLabels}
+          ${xTitle}
+        </svg>
+      `;
+
+      $('hrChartNote').textContent = `Avg ${hr.avg} bpm · ${hr.beatCount} beats`;
+      $('hrFooter').innerHTML = `<span class="legend-item">Min <strong>${hr.min} bpm</strong></span><span class="legend-item">Avg <strong>${hr.avg} bpm</strong></span><span class="legend-item">Peak <strong>${hr.max} bpm</strong></span>`;
+    }
+
+    function renderActivityChart(events, snap) {
+      const container = $('activityChart');
+      if (!events || events.length === 0) {
+        container.innerHTML = '<div class="empty">No movement recorded yet.</div>';
+        return;
+      }
+
+      const w = 540, h = 205;
+      const padLeft = 46, padRight = 14, padTop = 14, padBot = 34;
+      const chartW = w - padLeft - padRight;
+      const chartH = h - padTop - padBot;
+      const n = events.length;
+      const peak = Math.max(...events.map((m) => m.estMet || 1));
+      const maxMet = Math.max(8, Math.ceil(peak / 2) * 2);
+      const barW = Math.max(10, Math.min(30, chartW / n - 6));
+      const step = n > 1 ? (chartW - barW) / (n - 1) : 0;
+
+      // Y-axis ticks (0, 2, 4, 6, 8, ... METs)
+      const yStep = maxMet <= 10 ? 2 : 4;
+      const yTicks = [];
+      for (let v = 0; v <= maxMet; v += yStep) yTicks.push(v);
+
+      const gridAndY = yTicks.map((v) => {
+        const y = padTop + chartH - (v / maxMet) * chartH;
+        const isZero = v === 0;
+        return `
+          <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${w - padRight}" y2="${y.toFixed(1)}"
+                stroke="${isZero ? '#cbd5e1' : '#e2e8f0'}" ${isZero ? '' : 'stroke-dasharray="3 3"'} stroke-width="1" />
+          <text x="${padLeft - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end"
+                fill="#64748b" font-size="10.5" font-family="-apple-system, sans-serif">${v}</text>
+        `;
+      }).join('');
+
+      // Y-axis title ("METs")
+      const yTitle = `<text x="12" y="${(padTop + chartH / 2).toFixed(1)}" text-anchor="middle"
+        transform="rotate(-90 12 ${(padTop + chartH / 2).toFixed(1)})"
+        fill="#64748b" font-size="10.5" font-weight="600" letter-spacing="0.04em" font-family="-apple-system, sans-serif">METs</text>`;
+
+      // Bars
+      const bars = events.map((m, i) => {
+        const x = n === 1 ? padLeft + (chartW - barW) / 2 : padLeft + i * step;
+        const met = m.estMet || 1;
+        const barH = Math.max(3, (met / maxMet) * chartH);
+        const y = padTop + chartH - barH;
+        const color = m.highIntensity >= 15 ? '#d97706' : (m.rhythmicGait ? '#059669' : '#cbd5e1');
+        const label = m.highIntensity >= 15 ? 'Vigorous' : (m.rhythmicGait ? 'Walking' : 'Resting');
+        const clock = formatClock(ringTsToWallMs(m.ringTs, snap));
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4" fill="${color}">
+          <title>${clock} · ${label} · ${met.toFixed(1)} MET · ~${m.estSteps} steps</title>
+        </rect>`;
+      }).join('');
+
+      // X-axis time ticks (up to 5 evenly spaced wall-clock labels)
+      const tickIndices = new Set([0, n - 1]);
+      if (n >= 5) {
+        tickIndices.add(Math.round((n - 1) * 0.25));
+        tickIndices.add(Math.round((n - 1) * 0.5));
+        tickIndices.add(Math.round((n - 1) * 0.75));
+      } else if (n === 3 || n === 4) {
+        tickIndices.add(Math.floor((n - 1) / 2));
+      }
+
+      const xLabels = Array.from(tickIndices).sort((a, b) => a - b).map((idx) => {
+        const xCenter = n === 1 ? padLeft + chartW / 2 : padLeft + idx * step + barW / 2;
+        const clock = formatClock(ringTsToWallMs(events[idx].ringTs, snap));
+        return `
+          <line x1="${xCenter.toFixed(1)}" y1="${padTop + chartH}" x2="${xCenter.toFixed(1)}" y2="${padTop + chartH + 4}" stroke="#cbd5e1" stroke-width="1" />
+          <text x="${xCenter.toFixed(1)}" y="${padTop + chartH + 17}" text-anchor="middle"
+                fill="#64748b" font-size="10.5" font-family="-apple-system, sans-serif">${clock}</text>
+        `;
+      }).join('');
+
+      const xTitle = `<text x="${(padLeft + chartW / 2).toFixed(1)}" y="${h - 2}" text-anchor="middle"
+        fill="#94a3b8" font-size="10" font-weight="500" font-family="-apple-system, sans-serif">Time (30-second intervals)</text>`;
+
+      container.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="display:block">
+          ${gridAndY}
+          ${yTitle}
+          <line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + chartH}" stroke="#cbd5e1" stroke-width="1" />
+          ${bars}
+          ${xLabels}
+          ${xTitle}
+        </svg>
+      `;
+      $('activitySummaryNote').textContent = `${events.length} intervals · ${(events.length * 0.5).toFixed(1)} min tracked`;
+    }
+
+    function renderTempChart(series, snap) {
+      const container = $('tempChart');
+      if (!series || series.length === 0) {
+        container.innerHTML = '<div class="empty">No temperature readings yet.</div>';
+        $('tempFooter').innerHTML = '';
+        return;
+      }
+
+      const vals = series.map((p) => p.maxF);
+      const minV = Math.min(...vals);
+      const maxV = Math.max(...vals);
+      const lo = Math.floor(minV - 1);
+      const hi = Math.ceil(maxV + 1);
+      const span = Math.max(2, hi - lo);
+
+      const w = 440, h = 205;
+      const padLeft = 44, padRight = 14, padTop = 14, padBot = 34;
+      const chartW = w - padLeft - padRight;
+      const chartH = h - padTop - padBot;
+
+      // Y-axis ticks (4 clean °F labels)
+      const yTicks = [lo, lo + span / 3, lo + (2 * span) / 3, hi];
+      const gridAndY = yTicks.map((v, idx) => {
+        const y = padTop + chartH - ((v - lo) / span) * chartH;
+        const isBot = idx === 0;
+        return `
+          <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${w - padRight}" y2="${y.toFixed(1)}"
+                stroke="${isBot ? '#cbd5e1' : '#e2e8f0'}" ${isBot ? '' : 'stroke-dasharray="3 3"'} stroke-width="1" />
+          <text x="${padLeft - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end"
+                fill="#64748b" font-size="10.5" font-family="-apple-system, sans-serif">${v.toFixed(0)}°</text>
+        `;
+      }).join('');
+
+      const pts = series.map((p, i) => {
+        const x = series.length === 1 ? padLeft + chartW / 2 : padLeft + (i / (series.length - 1)) * chartW;
+        const y = padTop + chartH - ((p.maxF - lo) / span) * chartH;
+        return { x, y, p, clock: formatClock(ringTsToWallMs(p.ringTs, snap)) };
+      });
+
+      const linePts = pts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+      const areaPath = pts.length > 1
+        ? `M ${pts[0].x.toFixed(1)},${padTop + chartH} L ${pts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' L ')} L ${pts[pts.length - 1].x.toFixed(1)},${padTop + chartH} Z`
+        : '';
+
+      const dots = pts.map((pt) =>
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4" fill="#ffffff" stroke="#0284c7" stroke-width="2.2"><title>${pt.clock} · ${pt.p.maxF.toFixed(1)}°F (${pt.p.maxC.toFixed(2)}°C)</title></circle>`
+      ).join('');
+
+      const xIdx = series.length === 1 ? [0] : (series.length === 2 ? [0, 1] : [0, Math.floor((series.length - 1) / 2), series.length - 1]);
+      const xLabels = xIdx.map((i) => `
+        <line x1="${pts[i].x.toFixed(1)}" y1="${padTop + chartH}" x2="${pts[i].x.toFixed(1)}" y2="${padTop + chartH + 4}" stroke="#cbd5e1" stroke-width="1" />
+        <text x="${pts[i].x.toFixed(1)}" y="${padTop + chartH + 17}" text-anchor="middle"
+              fill="#64748b" font-size="10.5" font-family="-apple-system, sans-serif">${pts[i].clock}</text>
+      `).join('');
+
+      const xTitle = `<text x="${(padLeft + chartW / 2).toFixed(1)}" y="${h - 2}" text-anchor="middle"
+        fill="#94a3b8" font-size="10" font-weight="500" font-family="-apple-system, sans-serif">Time (1-minute intervals)</text>`;
+
+      container.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="display:block">
+          <defs>
+            <linearGradient id="tempGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#0284c7" stop-opacity="0.16" />
+              <stop offset="100%" stop-color="#0284c7" stop-opacity="0.0" />
+            </linearGradient>
+          </defs>
+          ${gridAndY}
+          <line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + chartH}" stroke="#cbd5e1" stroke-width="1" />
+          ${areaPath ? `<path d="${areaPath}" fill="url(#tempGrad)" />` : ''}
+          ${pts.length > 1 ? `<polyline fill="none" stroke="#0284c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${linePts}" />` : ''}
+          ${dots}
+          ${xLabels}
+          ${xTitle}
+        </svg>
+      `;
+
+      $('tempRangeNote').textContent = `${minV.toFixed(1)}°F – ${maxV.toFixed(1)}°F`;
+      $('tempFooter').innerHTML = `<span class="legend-item">Low <strong>${minV.toFixed(1)}°F</strong></span><span class="legend-item">High <strong>${maxV.toFixed(1)}°F</strong></span><span class="legend-item">${series.length} readings</span>`;
+    }
+
+    function render(snap) {
+      if (!snap) return;
+      latestSnap = snap;
+      const r = snap.ring;
+      const sum = snap.summary;
+      const prof = snap.profile || { weightLbs: 195, heightFeet: 6, heightInches: 1 };
+
+      // Date Picker sync
+      const activeDay = sum.selectedDate || snap.today;
+      const picker = $('datePicker');
+      if (picker.value !== activeDay) picker.value = activeDay;
+      if (snap.today) picker.max = snap.today;
+      const isToday = !selectedDate || activeDay === snap.today;
+      $('btnNextDay').disabled = isToday;
+      $('btnToday').style.display = isToday ? 'none' : 'inline-grid';
+
+      // Header
+      $('profileLine').textContent = `${prof.weightLbs} lbs · ${prof.heightFeet}'${prof.heightInches}" · Automatic Bluetooth Sync`;
+
+      const isConn = r.status === 'connected';
+      ringLive = isConn && r.authenticated;
+
+      const dot = $('syncDot');
+      const syncText = $('syncText');
+      dot.className = 'dot';
+      if (r.syncing || r.status === 'connecting') {
+        dot.classList.add('busy');
+        syncText.textContent = r.syncing ? 'Syncing ring data…' : 'Connecting to ring…';
+      } else if (isConn && r.authenticated) {
+        dot.classList.add('live');
+        const ago = formatAge(r.lastSyncAt);
+        syncText.textContent = ago ? `Connected · Synced ${ago}` : 'Connected & Authenticated';
+      } else if (r.error) {
+        dot.classList.add('warn');
+        syncText.textContent = 'Waiting for ring…';
+      } else {
+        dot.classList.add('busy');
+        syncText.textContent = 'Searching for ring…';
+      }
+
+      // Heart Rate & HRV
+      if (sum.heartRate) {
+        $('valHr').innerHTML = `${sum.heartRate.latest}<span class="kpi-unit">bpm</span>`;
+        $('hrRangeChip').textContent = `${sum.heartRate.min}–${sum.heartRate.max} bpm`;
+        $('subHr').textContent = `Avg ${sum.heartRate.avg} bpm · ${sum.heartRate.beatCount} beats captured`;
+      } else {
+        $('valHr').textContent = '—';
+        $('hrRangeChip').textContent = '—';
+        $('subHr').textContent = 'Waiting for optical HR reading';
+      }
+
+      if (sum.hrvRmssd !== null && sum.hrvRmssd !== undefined) {
+        $('valHrv').innerHTML = `${sum.hrvRmssd}<span class="kpi-unit">ms</span>`;
+        $('subHrv').textContent = sum.hrvRmssd >= 50 ? 'Strong parasympathetic balance' : 'Normal beat-to-beat variability';
+      } else {
+        $('valHrv').textContent = '—';
+        $('subHrv').textContent = 'Beat-to-beat variability';
+      }
+
+      // Steps
+      $('valSteps').textContent = (sum.totalSteps || 0).toLocaleString();
+      $('distChip').textContent = `~${(sum.estDistanceMiles || 0).toFixed(2)} mi`;
+      const activeMin = ((sum.activeSeconds || 0) / 60).toFixed(1);
+      $('subSteps').textContent = `${activeMin} min active movement`;
+
+      // Calories
+      $('valActiveCal').innerHTML = `${sum.activeKcal ?? 0}<span class="kpi-unit">kcal</span>`;
+      $('subTotalCal').textContent = `${sum.totalKcal ?? 0} kcal total burn (incl. resting)`;
+      $('peakMetChip').textContent = `${sum.peakMet || 1.0} MET peak`;
+
+      // Temperature
+      if (sum.latestTemp) {
+        $('valTemp').innerHTML = `${sum.latestTemp.maxF.toFixed(1)}<span class="kpi-unit">°F</span>`;
+        $('tempChip').textContent = `${sum.latestTemp.maxC.toFixed(1)}°C`;
+        $('subTemp').textContent = `Latest skin temperature`;
+      }
+
+      // Battery
+      if (r.battery && typeof r.battery.level === 'number') {
+        $('valBattery').innerHTML = `${r.battery.level}<span class="kpi-unit">%</span>`;
+        $('batFill').style.width = `${Math.max(0, Math.min(100, r.battery.level))}%`;
+        const ago = formatAge(r.battery.updatedAt);
+        $('subBattery').textContent = ago ? `Checked ${ago}` : 'Updated live';
+      }
+      if (r.advFlags) {
+        if (r.advFlags.onCharger) {
+          $('dockChip').textContent = r.advFlags.fullyCharged ? 'Charged' : 'Charging';
+          $('dockChip').className = 'chip green';
+        } else {
+          $('dockChip').textContent = 'On Finger';
+          $('dockChip').className = 'chip';
+        }
+      } else if (isConn) {
+        $('dockChip').textContent = 'On Finger';
+        $('dockChip').className = 'chip';
+      }
+
+      // Charts
+      renderHrChart(sum.heartRate, snap);
+      renderActivityChart(sum.motionEvents, snap);
+      renderTempChart(sum.tempSeries, snap);
+
+      // Overnight & Sleep
+      $('valSpo2').textContent = sum.spo2Avg ? `${sum.spo2Avg}%` : '—';
+      $('valBreath').textContent = sum.breathAvg ? `${sum.breathAvg}/m` : '—';
+      if (sum.sleep) {
+        const hrs = Math.floor(sum.sleep.durationMin / 60);
+        const mins = sum.sleep.durationMin % 60;
+        $('valSleepDur').textContent = `${hrs}h ${mins}m`;
+        $('sleepStatusChip').textContent = 'Captured';
+        $('sleepStatusChip').className = 'chip green';
+        const p = sum.sleep.phases;
+        const tot = Math.max(1, sum.sleep.totalEpochs);
+        $('sleepBody').innerHTML = `
+          <div class="sleep-bar">
+            <div style="width:${(p.deep/tot*100).toFixed(1)}%;background:#1d4ed8" title="Deep"></div>
+            <div style="width:${(p.rem/tot*100).toFixed(1)}%;background:#0284c7" title="REM"></div>
+            <div style="width:${(p.light/tot*100).toFixed(1)}%;background:#93c5fd" title="Light"></div>
+            <div style="width:${(p.awake/tot*100).toFixed(1)}%;background:#e2e8f0" title="Awake"></div>
+          </div>
+          <div class="legend" style="margin-top:6px">
+            <span class="legend-item"><span class="swatch" style="background:#1d4ed8"></span>Deep</span>
+            <span class="legend-item"><span class="swatch" style="background:#0284c7"></span>REM</span>
+            <span class="legend-item"><span class="swatch" style="background:#93c5fd"></span>Light</span>
+            <span class="legend-item"><span class="swatch" style="background:#cbd5e1"></span>Awake</span>
+          </div>
+        `;
+      } else {
+        $('valSleepDur').textContent = '—';
+        $('sleepStatusChip').textContent = 'Overnight';
+        $('sleepStatusChip').className = 'chip';
+        $('sleepBody').innerHTML = '<div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>';
+      }
+
+      // Highlights
+      $('hlVigorous').textContent = `${sum.highIntensitySeconds || 0} sec`;
+      $('hlActive').textContent = `${activeMin} min`;
+      const mets = (sum.activityMets || []).map((x) => x.met.toFixed(1));
+      $('hlMets').textContent = mets.length > 0 ? mets.join(' → ') : `${sum.peakMet || 1.0} peak`;
+      $('hlFirmware').textContent = `v${r.version?.firmware || '2.7.0'}`;
+    }
+
+    let ringLive = false;
+
+    // Photorealistic WebGL Raymarched Brushed Titanium Oura Ring 4
+    (function initRing3D() {
+      const canvas = $('ring3d');
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const cssSize = 60;
+      canvas.width = Math.round(cssSize * dpr);
+      canvas.height = Math.round(cssSize * dpr);
+
+      const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true })
+        || canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true });
+      if (!gl) return;
+
+      const vsSource = `
+        attribute vec2 aPos;
+        varying vec2 vUv;
+        void main() {
+          vUv = aPos;
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+
+      const fsSource = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform float uLive;
+
+        mat2 rot(float a) {
+          float c = cos(a), s = sin(a);
+          return mat2(c, -s, s, c);
+        }
+
+        float hash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+
+        // Transform world point into rotating ring local space (3D turntable rotation)
+        vec3 toRingSpace(vec3 p) {
+          // Spin continuously around vertical screen axis so the tilted ring visibly rotates 360° in 3D
+          p.xz *= rot(uTime);
+          // Tilt ring ~38° on the turntable to showcase both the outer brushed band and inner rim
+          p.yz *= rot(0.66);
+          p.xy *= rot(-0.14);
+          return p;
+        }
+
+        // Exact Oura Ring 4 SDF (25% slimmer band profile, beveled rims, subtle outer alignment dimple)
+        float sdRing(vec3 p) {
+          float r = length(p.xz);
+          vec2 q = abs(vec2(r - 0.76, p.y)) - vec2(0.066, 0.19);
+          float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.032;
+
+          // Subtle recessed Oura alignment notch on outer band
+          vec3 np = p - vec3(0.0, -0.13, 0.855);
+          float notch = length(np * vec3(1.1, 0.75, 1.8)) - 0.034;
+          d = max(d, -notch * 0.35);
+          return d;
+        }
+
+        float map(vec3 p) {
+          return sdRing(toRingSpace(p));
+        }
+
+        vec3 calcNormal(vec3 p) {
+          vec2 e = vec2(0.0012, -0.0012);
+          return normalize(
+            e.xyy * map(p + e.xyy) +
+            e.yyx * map(p + e.yyx) +
+            e.yxy * map(p + e.yxy) +
+            e.xxx * map(p + e.xxx)
+          );
+        }
+
+        // High-contrast jewelry studio softbox environment map for realistic brushed titanium
+        vec3 sampleStudioEnv(vec3 d) {
+          vec3 col = mix(vec3(0.30, 0.33, 0.38), vec3(0.84, 0.87, 0.91), smoothstep(-0.35, 0.65, d.y));
+          // Overhead softbox
+          float topBox = smoothstep(0.55, 0.92, d.y);
+          col += vec3(0.95, 0.97, 1.0) * topBox * 0.95;
+          // Crisp left & right vertical studio light strips (signature metallic ring reflections)
+          float stripL = exp(-pow((d.x + 0.72) * 5.0, 2.0)) * smoothstep(-0.2, 0.5, d.y + 0.3);
+          float stripR = exp(-pow((d.x - 0.78) * 5.5, 2.0)) * smoothstep(-0.3, 0.5, d.y + 0.2);
+          float darkBand = exp(-pow((d.x + 0.12) * 3.8, 2.0)) * (1.0 - topBox);
+          col += vec3(1.0, 0.99, 0.97) * stripL * 1.15;
+          col += vec3(0.92, 0.96, 1.0) * stripR * 0.95;
+          col *= (1.0 - darkBand * 0.52);
+          // Warm lower bounce
+          float ground = smoothstep(0.05, -0.55, d.y);
+          col = mix(col, vec3(0.42, 0.44, 0.48), ground * 0.55);
+          return col;
+        }
+
+        vec4 shadePixel(vec2 uv) {
+          vec3 ro = vec3(0.0, 0.06, 2.55);
+          vec3 rd = normalize(vec3(uv * 0.88, -1.75));
+
+          float t = 0.0;
+          bool hit = false;
+          for (int i = 0; i < 64; i++) {
+            vec3 p = ro + rd * t;
+            float d = map(p);
+            if (d < 0.0008) { hit = true; break; }
+            t += d;
+            if (t > 5.0) break;
+          }
+
+          if (!hit) {
+            // Soft studio shadow directly below ring
+            float sh = length((uv - vec2(0.0, -0.74)) * vec2(1.15, 5.2));
+            float a = smoothstep(0.85, 0.0, sh) * 0.14;
+            return vec4(vec3(0.06, 0.09, 0.16) * a, a);
+          }
+
+          vec3 p = ro + rd * t;
+          vec3 lp = toRingSpace(p);
+          vec3 N = calcNormal(p);
+          vec3 V = -rd;
+
+          // Circumferential brushed titanium micro-grain along the ring band
+          float ang = atan(lp.z, lp.x);
+          float rLocal = length(lp.xz);
+          float brushFine = sin(lp.y * 210.0 + sin(ang * 3.0) * 1.4) * 0.5 + 0.5;
+          float brushMed  = sin(lp.y * 85.0 + hash12(vec2(floor(lp.y * 95.0), 1.0)) * 6.28) * 0.5 + 0.5;
+          float grain = mix(brushFine, brushMed, 0.45);
+
+          // Perturb normal slightly along ring vertical axis for authentic brushed sheen
+          vec3 tangentY = normalize(vec3(0.0, 1.0, 0.0) - N * N.y);
+          N = normalize(N + tangentY * (grain - 0.5) * 0.065);
+
+          bool isInner = rLocal < 0.745;
+          // Brushed Titanium albedo (warm silvery-slate titanium outer, darker inner liner)
+          vec3 baseAlbedo = isInner
+            ? vec3(0.24, 0.26, 0.30)
+            : mix(vec3(0.71, 0.72, 0.75), vec3(0.84, 0.85, 0.88), grain);
+
+          // Ambient occlusion inside the ring bore
+          float ao = isInner ? 0.62 + 0.38 * smoothstep(-0.3, 0.3, lp.y) : 0.88 + 0.12 * smoothstep(-0.4, 0.4, N.y);
+
+          // Metallic reflection + anisotropic-feel specular
+          vec3 R = reflect(-V, N);
+          vec3 envSharp = sampleStudioEnv(R);
+          vec3 envSoft  = sampleStudioEnv(normalize(mix(R, N, 0.35)));
+          vec3 env = isInner ? envSharp : mix(envSharp, envSoft, 0.38);
+
+          float ndv = max(dot(N, V), 0.0);
+          vec3 fresnel = baseAlbedo + (1.0 - baseAlbedo) * pow(1.0 - ndv, 4.0);
+
+          // Key & rim directional specular highlights
+          vec3 L1 = normalize(vec3(-0.6, 0.75, 0.55));
+          vec3 H1 = normalize(L1 + V);
+          float spec1 = pow(max(dot(N, H1), 0.0), isInner ? 48.0 : 28.0) * 0.85;
+
+          vec3 L2 = normalize(vec3(0.7, 0.25, 0.6));
+          vec3 H2 = normalize(L2 + V);
+          float spec2 = pow(max(dot(N, H2), 0.0), 22.0) * 0.45;
+
+          vec3 col = env * fresnel * ao + vec3(1.0, 0.99, 0.97) * spec1 + vec3(0.88, 0.94, 1.0) * spec2;
+
+          // Subtle inner emerald PPG sensor glint when connected
+          if (isInner && uLive > 0.5) {
+            float sensorSpot = smoothstep(0.11, 0.02, length(vec2(ang - 1.57, lp.y * 2.2)));
+            float pulse = 0.6 + 0.4 * sin(uTime * 3.0);
+            col += vec3(0.05, 0.85, 0.55) * sensorSpot * pulse * 0.85;
+          }
+
+          // Filmic tone-map & slight gamma lift for crisp light-mode integration
+          col = col / (col + vec3(0.62));
+          col = pow(clamp(col, 0.0, 1.0), vec3(0.92));
+
+          return vec4(col, 1.0);
+        }
+
+        void main() {
+          // 2x2 rotated-grid supersampling for razor-sharp anti-aliased edges
+          float px = 1.0 / 150.0;
+          vec4 acc = vec4(0.0);
+          acc += shadePixel(vUv + vec2(-0.35, -0.15) * px);
+          acc += shadePixel(vUv + vec2( 0.15, -0.35) * px);
+          acc += shadePixel(vUv + vec2( 0.35,  0.15) * px);
+          acc += shadePixel(vUv + vec2(-0.15,  0.35) * px);
+          gl_FragColor = acc * 0.25;
+        }
+      `;
+
+      function compile(type, src) {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return sh;
+      }
+
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSource));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSource));
+      gl.linkProgram(prog);
+      gl.useProgram(prog);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, 'aPos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      const uTime = gl.getUniformLocation(prog, 'uTime');
+      const uLive = gl.getUniformLocation(prog, 'uLive');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let start = performance.now();
+
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 0);
+
+      function renderLoop(now) {
+        const elapsed = reducedMotion ? 0.8 : (now - start) * 0.00048;
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform1f(uTime, elapsed);
+        gl.uniform1f(uLive, ringLive ? 1.0 : 0.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        requestAnimationFrame(renderLoop);
+      }
+      requestAnimationFrame(renderLoop);
+    })();
+
+    $('datePicker').addEventListener('change', (e) => {
+      if (e.target.value) loadDate(e.target.value);
+    });
+    $('btnPrevDay').addEventListener('click', () => {
+      const cur = $('datePicker').value || latestSnap?.today;
+      if (cur) loadDate(shiftDateStr(cur, -1));
+    });
+    $('btnNextDay').addEventListener('click', () => {
+      const cur = $('datePicker').value || latestSnap?.today;
+      if (cur && cur < (latestSnap?.today || cur)) loadDate(shiftDateStr(cur, 1));
+    });
+    $('btnToday').addEventListener('click', () => loadDate(null));
+
+    const es = new EventSource('/events');
+    es.addEventListener('update', (e) => {
+      const snap = JSON.parse(e.data);
+      if (!selectedDate) {
+        render(snap);
+      } else {
+        // Keep ring connection & battery live even while browsing a past day
+        if (latestSnap) {
+          latestSnap.ring = snap.ring;
+          latestSnap.today = snap.today;
+          render(latestSnap);
+        }
+      }
+    });
+    es.addEventListener('ring_ping', (e) => {
+      if (!latestSnap) return;
+      latestSnap.ring = JSON.parse(e.data).ring;
+      render(latestSnap);
+    });
+
+    setInterval(() => {
+      if (latestSnap) render(latestSnap);
+    }, 5000);
+  </script>
+</body>
+</html>

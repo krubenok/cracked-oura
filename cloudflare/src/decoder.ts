@@ -1,0 +1,324 @@
+export interface RawEventRow {
+  tag: string;
+  ring_ts: number;
+  event_time_ms: number;
+  day_key: string;
+  hex: string;
+}
+
+export interface UserProfile {
+  weightLbs: number;
+  heightFeet: number;
+  heightInches: number;
+  weightKg: number;
+  heightCm: number;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const len = Math.floor(clean.length / 2);
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function readUInt16LE(b: Uint8Array, offset: number): number {
+  return b[offset] | (b[offset + 1] << 8);
+}
+
+function readUInt32LE(b: Uint8Array, offset: number): number {
+  return (b[offset] | (b[offset + 1] << 8) | (b[offset + 2] << 16) | (b[offset + 3] << 24)) >>> 0;
+}
+
+function readInt8(b: Uint8Array, offset: number): number {
+  const v = b[offset];
+  return v > 127 ? v - 256 : v;
+}
+
+export function decodeDaySummary(
+  rows: RawEventRow[],
+  profile: UserProfile,
+  selectedDate: string,
+  availableDates: string[],
+  maxRingTs: number,
+  allTimeEvents: number
+) {
+  const tagCounts: Record<string, number> = {};
+  const tempSeries: Array<{ ringTs: number; ts: number; t1: number; t2: number; t3: number; maxC: number; maxF: number }> = [];
+  const motionEvents: Array<{
+    ringTs: number;
+    ts: number;
+    orientation: number;
+    motionSeconds: number;
+    rhythmicGait: boolean;
+    lowIntensity: number;
+    highIntensity: number;
+    estSteps: number;
+    estMet: number;
+  }> = [];
+  const activityMets: Array<{ ringTs: number; ts: number; met: number }> = [];
+  const hrSeries: Array<{ ringTs: number; ts: number; bpm: number; min: number; max: number; beats: number }> = [];
+  const allHrBpms: number[] = [];
+  const allIbis: number[] = [];
+  const hrvSamples: number[] = [];
+  const spo2Samples: number[] = [];
+  const breathSamples: number[] = [];
+  const sleepPhaseCounts = { deep: 0, light: 0, rem: 0, awake: 0 };
+  let sleepDurationMin = 0;
+
+  let totalSteps = 0;
+  let activeSeconds = 0;
+  let highIntensitySeconds = 0;
+  let peakMet = 1.0;
+  let activeKcalPerKg = 0;
+  let totalKcalPerKg = 0;
+
+  for (const row of rows) {
+    tagCounts[row.tag] = (tagCounts[row.tag] || 0) + 1;
+    const bytes = hexToBytes(row.hex);
+    if (bytes.length < 6) continue;
+    const tag = bytes[0];
+    const payload = bytes.subarray(6);
+
+    if ((tag === 0x46 || tag === 0x69 || tag === 0x75) && payload.length >= 6) {
+      const t1 = readUInt16LE(payload, 0) / 100;
+      const t2 = readUInt16LE(payload, 2) / 100;
+      const t3 = readUInt16LE(payload, 4) / 100;
+      const maxC = Math.max(t1, t2, t3);
+      const maxF = (maxC * 9) / 5 + 32;
+      tempSeries.push({ ringTs: row.ring_ts, ts: row.event_time_ms, t1, t2, t3, maxC, maxF });
+    } else if (tag === 0x47 && payload.length >= 4) {
+      const orientation = payload[0] >> 5;
+      const motionSeconds = payload[0] & 0x1f;
+      const rhythmicGait = payload.length > 4 ? Boolean(payload[4] & 0x80) : false;
+      const lowIntensity = payload.length > 4 ? payload[4] & 0x3f : 0;
+      const highIntensity = payload.length > 5 ? payload[5] & 0x3f : 0;
+
+      let estSteps = 0;
+      if (rhythmicGait) {
+        const walkOnlySec = Math.max(0, lowIntensity - highIntensity);
+        const sprintCadence = highIntensity >= 20 ? 2.7 : 2.1;
+        estSteps = Math.round(highIntensity * sprintCadence + walkOnlySec * 1.65);
+      } else if (highIntensity > 0) {
+        estSteps = Math.round(highIntensity * 1.4);
+      }
+      const estMet = Number((1.0 + (lowIntensity / 30) * 1.6 + (highIntensity / 30) * 6.2).toFixed(2));
+
+      motionEvents.push({
+        ringTs: row.ring_ts,
+        ts: row.event_time_ms,
+        orientation,
+        motionSeconds,
+        rhythmicGait,
+        lowIntensity,
+        highIntensity,
+        estSteps,
+        estMet,
+      });
+
+      totalSteps += estSteps;
+      if (rhythmicGait || highIntensity > 0) activeSeconds += motionSeconds;
+      highIntensitySeconds += highIntensity;
+      if (estMet > peakMet) peakMet = estMet;
+      totalKcalPerKg += ((estMet * 3.5) / 200) * 0.5;
+      activeKcalPerKg += ((Math.max(0, estMet - 1.0) * 3.5) / 200) * 0.5;
+    } else if (tag === 0x50 && payload.length >= 2) {
+      for (let i = 1; i < payload.length; i++) {
+        const b = payload[i];
+        const m = Number((b < 0x80 ? b * 0.1 : 12.8 + (b - 128) * 0.2).toFixed(2));
+        activityMets.push({ ringTs: row.ring_ts, ts: row.event_time_ms, met: m });
+        if (m > peakMet) peakMet = m;
+      }
+    } else if (tag === 0x80 && payload.length >= 2) {
+      const hrBpm: number[] = [];
+      for (let i = 0; i + 1 < payload.length; i += 2) {
+        const ibi = (payload[i + 1] & 0x07) | (payload[i] << 3);
+        const q = (payload[i + 1] >> 3) & 0x03;
+        if (q === 1 && ibi >= 300 && ibi <= 2000) {
+          allIbis.push(ibi);
+          const bpm = Math.round(60000 / ibi);
+          hrBpm.push(bpm);
+          allHrBpms.push(bpm);
+        }
+      }
+      if (hrBpm.length > 0) {
+        const avg = Math.round(hrBpm.reduce((a, c) => a + c, 0) / hrBpm.length);
+        hrSeries.push({
+          ringTs: row.ring_ts,
+          ts: row.event_time_ms,
+          bpm: avg,
+          min: Math.min(...hrBpm),
+          max: Math.max(...hrBpm),
+          beats: hrBpm.length,
+        });
+      }
+    } else if (tag === 0x60 && payload.length === 14) {
+      const b = payload;
+      const rawIbis = [
+        (b[6] & 1) | (b[0] << 3) | ((b[12] >> 5) & 6),
+        (b[7] & 1) | (b[1] << 3) | ((b[12] >> 3) & 6),
+        (b[8] & 1) | (b[2] << 3) | ((b[12] >> 1) & 6),
+        (b[9] & 1) | (b[3] << 3) | ((b[12] & 3) << 1),
+        (b[10] & 1) | (b[4] << 3) | ((b[13] >> 5) & 6),
+        (b[11] & 1) | (b[5] << 3) | ((b[13] >> 3) & 6),
+      ];
+      const hrBpm: number[] = [];
+      for (const ibi of rawIbis) {
+        if (ibi >= 300 && ibi <= 2000) {
+          allIbis.push(ibi);
+          const bpm = Math.round(60000 / ibi);
+          hrBpm.push(bpm);
+          allHrBpms.push(bpm);
+        }
+      }
+      if (hrBpm.length > 0) {
+        const avg = Math.round(hrBpm.reduce((a, c) => a + c, 0) / hrBpm.length);
+        hrSeries.push({
+          ringTs: row.ring_ts,
+          ts: row.event_time_ms,
+          bpm: avg,
+          min: Math.min(...hrBpm),
+          max: Math.max(...hrBpm),
+          beats: hrBpm.length,
+        });
+      }
+    } else if (tag === 0x5d && payload.length >= 2 && payload.length % 2 === 0) {
+      for (let i = 0; i < payload.length; i += 2) {
+        const bpm = payload[i];
+        const rmssd = payload[i + 1];
+        if (bpm > 25 && bpm < 230) {
+          allHrBpms.push(bpm);
+          hrSeries.push({ ringTs: row.ring_ts, ts: row.event_time_ms, bpm, min: bpm, max: bpm, beats: 1 });
+        }
+        if (rmssd > 0) hrvSamples.push(rmssd);
+      }
+    } else if (tag === 0x86 && payload.length >= 3) {
+      const count = payload[2];
+      const hrBpm: number[] = [];
+      for (let i = 0; i < count && 3 + 2 * i < payload.length; i++) {
+        const bpm = payload[3 + 2 * i];
+        if (bpm > 25 && bpm < 230) {
+          hrBpm.push(bpm);
+          allHrBpms.push(bpm);
+        }
+      }
+      if (hrBpm.length > 0) {
+        const avg = Math.round(hrBpm.reduce((a, c) => a + c, 0) / hrBpm.length);
+        hrSeries.push({
+          ringTs: row.ring_ts,
+          ts: row.event_time_ms,
+          bpm: avg,
+          min: Math.min(...hrBpm),
+          max: Math.max(...hrBpm),
+          beats: hrBpm.length,
+        });
+      }
+    } else if (tag === 0x6f && payload.length >= 2) {
+      const end = payload[payload.length - 1] === 0xff ? payload.length - 1 : payload.length;
+      for (let i = 1; i < end; i++) {
+        if (payload[i] >= 70 && payload[i] <= 100) spo2Samples.push(payload[i]);
+      }
+    } else if ((tag === 0x4b || tag === 0x4e || tag === 0x5a) && payload.length >= 2) {
+      const PHASE = ['deep', 'light', 'rem', 'awake'] as const;
+      for (let i = 1; i < payload.length; i++) {
+        for (const sh of [6, 4, 2, 0]) {
+          sleepPhaseCounts[PHASE[(payload[i] >> sh) & 0x03]] += 1;
+        }
+      }
+    } else if (tag === 0x76 && payload.length >= 8) {
+      const startDs = readUInt32LE(payload, 0);
+      const endDs = readUInt32LE(payload, 4);
+      sleepDurationMin += Math.round(Math.max(0, endDs - startDs) / 600);
+    } else if (tag === 0x6a && payload.length >= 10) {
+      const motionCount = payload[6];
+      const sleepState = readInt8(payload, 7);
+      if (motionCount < 120 && sleepState >= 0 && sleepState < 3) {
+        const avgHr = payload[0] * 0.5;
+        const breath = payload[4] / 8;
+        if (breath > 5 && breath < 40) breathSamples.push(breath);
+        if (avgHr > 25 && avgHr < 220) allHrBpms.push(Math.round(avgHr));
+      }
+    }
+  }
+
+  let hrvRmssd: number | null = null;
+  if (hrvSamples.length > 0) {
+    hrvRmssd = Math.round(hrvSamples.reduce((a, b) => a + b, 0) / hrvSamples.length);
+  } else if (allIbis.length >= 4) {
+    const sqDiffs: number[] = [];
+    for (let i = 1; i < allIbis.length; i++) {
+      const diff = allIbis[i] - allIbis[i - 1];
+      if (Math.abs(diff) < 250) sqDiffs.push(diff * diff);
+    }
+    if (sqDiffs.length >= 3) {
+      hrvRmssd = Math.round(Math.sqrt(sqDiffs.reduce((a, b) => a + b, 0) / sqDiffs.length));
+    }
+  }
+
+  // Resting HR = 15th percentile of valid heartbeats (robust against sprint spikes)
+  let restingHr: number | null = null;
+  if (allHrBpms.length > 0) {
+    const sorted = [...allHrBpms].sort((a, b) => a - b);
+    restingHr = sorted[Math.floor(sorted.length * 0.15)];
+  }
+
+  const heartRate = allHrBpms.length > 0
+    ? {
+        latest: allHrBpms[allHrBpms.length - 1],
+        resting: restingHr,
+        avg: Math.round(allHrBpms.reduce((a, b) => a + b, 0) / allHrBpms.length),
+        min: Math.min(...allHrBpms),
+        max: Math.max(...allHrBpms),
+        beatCount: allHrBpms.length,
+        series: hrSeries.slice(-160),
+      }
+    : null;
+
+  const spo2Avg = spo2Samples.length > 0
+    ? Number((spo2Samples.reduce((a, b) => a + b, 0) / spo2Samples.length).toFixed(1))
+    : null;
+  const breathAvg = breathSamples.length > 0
+    ? Number((breathSamples.reduce((a, b) => a + b, 0) / breathSamples.length).toFixed(1))
+    : null;
+
+  const totalSleepEpochs = sleepPhaseCounts.deep + sleepPhaseCounts.light + sleepPhaseCounts.rem + sleepPhaseCounts.awake;
+  const sleep = sleepDurationMin > 0 || totalSleepEpochs > 0
+    ? {
+        durationMin: sleepDurationMin || Math.round((totalSleepEpochs - sleepPhaseCounts.awake) * 0.5),
+        phases: sleepPhaseCounts,
+        totalEpochs: totalSleepEpochs,
+      }
+    : null;
+
+  const latestTemp = tempSeries.length > 0 ? tempSeries[tempSeries.length - 1] : null;
+  const heightM = profile.heightCm / 100;
+  const estDistanceMiles = Number(((totalSteps * heightM * 0.43) / 1609.344).toFixed(2));
+
+  return {
+    selectedDate,
+    availableDates,
+    totalEvents: rows.length,
+    allTimeEvents,
+    maxRingTs,
+    tagCounts,
+    heartRate,
+    hrvRmssd,
+    spo2Avg,
+    breathAvg,
+    sleep,
+    latestTemp,
+    tempSeries: tempSeries.slice(-160),
+    motionCount: motionEvents.length,
+    motionEvents: motionEvents.slice(-240),
+    activityMets: activityMets.slice(-120),
+    totalSteps,
+    estDistanceMiles,
+    activeSeconds,
+    highIntensitySeconds,
+    peakMet: Number(peakMet.toFixed(1)),
+    activeKcal: Math.round(activeKcalPerKg * profile.weightKg),
+    totalKcal: Math.round(totalKcalPerKg * profile.weightKg),
+  };
+}

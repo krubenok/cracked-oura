@@ -1,0 +1,332 @@
+import Foundation
+
+// MARK: - API Response Models (Matches Cloudflare Worker /api/state)
+
+public struct OuraStateResponse: Codable, Equatable, Sendable {
+    public let mode: String?
+    public let today: String
+    public let now: Double
+    public let profile: UserProfile
+    public let ring: RingInfo
+    public let summary: DaySummary
+}
+
+public struct UserProfile: Codable, Equatable, Sendable {
+    public var weightLbs: Double
+    public var heightFeet: Int
+    public var heightInches: Int
+    public var weightKg: Double
+    public var heightCm: Double
+
+    public static let `default` = UserProfile(
+        weightLbs: 195,
+        heightFeet: 6,
+        heightInches: 1,
+        weightKg: 88.45,
+        heightCm: 185.42
+    )
+}
+
+public struct RingInfo: Codable, Equatable, Sendable {
+    public let id: String?
+    public let name: String
+    public let status: String
+    public let authenticated: Bool
+    public let syncing: Bool
+    public let rssi: Int?
+    public let lastSyncAt: Double?
+    public let advFlags: AdvFlags?
+    public let battery: BatteryInfo?
+    public let version: RingVersion?
+}
+
+public struct AdvFlags: Codable, Equatable, Sendable {
+    public let onCharger: Bool
+    public let fullyCharged: Bool
+}
+
+public struct BatteryInfo: Codable, Equatable, Sendable {
+    public let level: Int
+    public let chargeState: Int
+    public let updatedAt: Double
+}
+
+public struct RingVersion: Codable, Equatable, Sendable {
+    public let api: String
+    public let firmware: String
+    public let bootloader: String
+    public let btStack: String
+    public let mac: String
+}
+
+public struct DaySummary: Codable, Equatable, Sendable {
+    public let selectedDate: String
+    public let availableDates: [String]
+    public let totalEvents: Int
+    public let allTimeEvents: Int?
+    public let maxRingTs: Int
+    public let heartRate: HeartRateSummary?
+    public let hrvRmssd: Int?
+    public let spo2Avg: Double?
+    public let breathAvg: Double?
+    public let sleep: SleepSummary?
+    public let latestTemp: TempPoint?
+    public let tempSeries: [TempPoint]
+    public let motionCount: Int
+    public let motionEvents: [MotionPoint]
+    public let activityMets: [MetPoint]
+    public let totalSteps: Int
+    public let estDistanceMiles: Double
+    public let activeSeconds: Int
+    public let highIntensitySeconds: Int
+    public let peakMet: Double
+    public let activeKcal: Int
+    public let totalKcal: Int
+
+    public static let empty = DaySummary(
+        selectedDate: DateFormatter.dayKey.string(from: Date()),
+        availableDates: [DateFormatter.dayKey.string(from: Date())],
+        totalEvents: 0,
+        allTimeEvents: 0,
+        maxRingTs: 0,
+        heartRate: nil,
+        hrvRmssd: nil,
+        spo2Avg: nil,
+        breathAvg: nil,
+        sleep: nil,
+        latestTemp: nil,
+        tempSeries: [],
+        motionCount: 0,
+        motionEvents: [],
+        activityMets: [],
+        totalSteps: 0,
+        estDistanceMiles: 0,
+        activeSeconds: 0,
+        highIntensitySeconds: 0,
+        peakMet: 1.0,
+        activeKcal: 0,
+        totalKcal: 0
+    )
+}
+
+public struct HeartRateSummary: Codable, Equatable, Sendable {
+    public let latest: Int
+    public let resting: Int?
+    public let avg: Int
+    public let min: Int
+    public let max: Int
+    public let beatCount: Int
+    public let series: [HeartRatePoint]
+}
+
+public struct HeartRatePoint: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int { ringTs }
+    public let ringTs: Int
+    public let ts: Double
+    public let bpm: Int
+    public let min: Int
+    public let max: Int
+    public let beats: Int
+
+    public var date: Date { Date(timeIntervalSince1970: ts / 1000.0) }
+}
+
+public struct TempPoint: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int { ringTs }
+    public let ringTs: Int
+    public let ts: Double
+    public let t1: Double
+    public let t2: Double
+    public let t3: Double
+    public let maxC: Double
+    public let maxF: Double
+
+    public var date: Date { Date(timeIntervalSince1970: ts / 1000.0) }
+}
+
+public struct MotionPoint: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int { ringTs }
+    public let ringTs: Int
+    public let ts: Double
+    public let orientation: Int
+    public let motionSeconds: Int
+    public let rhythmicGait: Bool
+    public let lowIntensity: Int
+    public let highIntensity: Int
+    public let estSteps: Int
+    public let estMet: Double
+
+    public var date: Date { Date(timeIntervalSince1970: ts / 1000.0) }
+
+    public var intensityZone: String {
+        if highIntensity >= 15 { return "Vigorous" }
+        if rhythmicGait { return "Walking" }
+        return "Resting"
+    }
+}
+
+public struct MetPoint: Codable, Equatable, Sendable {
+    public let ringTs: Int
+    public let ts: Double
+    public let met: Double
+}
+
+public struct SleepSummary: Codable, Equatable, Sendable {
+    public let durationMin: Int
+    public let phases: SleepPhases
+    public let totalEpochs: Int
+}
+
+public struct SleepPhases: Codable, Equatable, Sendable {
+    public let deep: Int
+    public let light: Int
+    public let rem: Int
+    public let awake: Int
+}
+
+// MARK: - Ingest Payload Models
+
+public struct IngestEventPayload: Codable, Equatable, Sendable {
+    public let tag: String
+    public let ringTs: Int
+    public let eventTimeMs: Int64
+    public let dayKey: String
+    public let hex: String
+
+    public init(tag: String, ringTs: Int, eventTimeMs: Int64, dayKey: String, hex: String) {
+        self.tag = tag
+        self.ringTs = ringTs
+        self.eventTimeMs = eventTimeMs
+        self.dayKey = dayKey
+        self.hex = hex
+    }
+}
+
+public struct IngestStatusPayload: Codable, Equatable, Sendable {
+    public let name: String?
+    public let firmware: String?
+    public let api: String?
+    public let bootloader: String?
+    public let btStack: String?
+    public let mac: String?
+    public let batteryLevel: Int?
+    public let chargeState: Int?
+    public let onCharger: Bool?
+    public let fullyCharged: Bool?
+    public let rssi: Int?
+
+    public init(
+        name: String? = "Oura Ring 4",
+        firmware: String? = nil,
+        api: String? = nil,
+        bootloader: String? = nil,
+        btStack: String? = nil,
+        mac: String? = nil,
+        batteryLevel: Int? = nil,
+        chargeState: Int? = nil,
+        onCharger: Bool? = nil,
+        fullyCharged: Bool? = nil,
+        rssi: Int? = nil
+    ) {
+        self.name = name
+        self.firmware = firmware
+        self.api = api
+        self.bootloader = bootloader
+        self.btStack = btStack
+        self.mac = mac
+        self.batteryLevel = batteryLevel
+        self.chargeState = chargeState
+        self.onCharger = onCharger
+        self.fullyCharged = fullyCharged
+        self.rssi = rssi
+    }
+}
+
+public struct IngestRequest: Codable, Equatable, Sendable {
+    public let ringId: String
+    public let events: [IngestEventPayload]
+    public let status: IngestStatusPayload?
+
+    public init(ringId: String = "0x59", events: [IngestEventPayload], status: IngestStatusPayload?) {
+        self.ringId = ringId
+        self.events = events
+        self.status = status
+    }
+}
+
+public struct IngestResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let inserted: Int?
+    public let totalEvents: Int?
+    public let maxRingTs: Int?
+}
+
+// MARK: - Widget & Live Activity Snapshot
+
+public struct WidgetMetricsSnapshot: Codable, Equatable, Sendable {
+    public let restingHeartRate: Int?
+    public let latestHeartRate: Int?
+    public let activeCalories: Int
+    public let totalCalories: Int
+    public let steps: Int
+    public let distanceMiles: Double
+    public let batteryLevel: Int?
+    public let hrvRmssd: Int?
+    public let skinTempF: Double?
+    public let updatedAt: Date
+
+    public init(
+        restingHeartRate: Int?,
+        latestHeartRate: Int?,
+        activeCalories: Int,
+        totalCalories: Int,
+        steps: Int,
+        distanceMiles: Double,
+        batteryLevel: Int?,
+        hrvRmssd: Int?,
+        skinTempF: Double?,
+        updatedAt: Date = Date()
+    ) {
+        self.restingHeartRate = restingHeartRate
+        self.latestHeartRate = latestHeartRate
+        self.activeCalories = activeCalories
+        self.totalCalories = totalCalories
+        self.steps = steps
+        self.distanceMiles = distanceMiles
+        self.batteryLevel = batteryLevel
+        self.hrvRmssd = hrvRmssd
+        self.skinTempF = skinTempF
+        self.updatedAt = updatedAt
+    }
+
+    public static let placeholder = WidgetMetricsSnapshot(
+        restingHeartRate: 58,
+        latestHeartRate: 72,
+        activeCalories: 248,
+        totalCalories: 1640,
+        steps: 1453,
+        distanceMiles: 0.72,
+        batteryLevel: 93,
+        hrvRmssd: 69,
+        skinTempF: 91.4,
+        updatedAt: Date()
+    )
+}
+
+// MARK: - Date Formatting Helpers
+
+public extension DateFormatter {
+    static let dayKey: DateFormatter = {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
+    static let friendlyDay: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "EEE, MMM d"
+        return df
+    }()
+}

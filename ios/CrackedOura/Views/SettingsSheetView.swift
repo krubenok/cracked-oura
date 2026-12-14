@@ -1,0 +1,74 @@
+import ComposableArchitecture
+import SwiftUI
+
+struct SettingsSheetView: View {
+    @Bindable var store: StoreOf<AppFeature>
+    @State private var weightLbs: Double = 195
+    @State private var heightFeet: Int = 6
+    @State private var heightInches: Int = 1
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Body Profile") {
+                    HStack {
+                        Text("Weight")
+                        Spacer()
+                        TextField("lbs", value: $weightLbs, format: .number)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 70)
+                        Text("lbs").foregroundStyle(.secondary)
+                    }
+                    Picker("Height (ft)", selection: $heightFeet) {
+                        ForEach(4...7, id: \.self) { Text("\($0) ft").tag($0) }
+                    }
+                    Picker("Height (in)", selection: $heightInches) {
+                        ForEach(0...11, id: \.self) { Text("\($0) in").tag($0) }
+                    }
+                    Button("Update Profile") {
+                        store.send(.saveProfile(weightLbs: weightLbs, heightFeet: heightFeet, heightInches: heightInches))
+                    }
+                    .foregroundStyle(Theme.emerald)
+                }
+
+                Section("Live Activity & Widgets") {
+                    Toggle(
+                        "Pin Live Activity (Lock Screen & Dynamic Island)",
+                        isOn: Binding(
+                            get: { store.isLiveActivityActive },
+                            set: { _ in store.send(.toggleLiveActivity) }
+                        )
+                    )
+                    .tint(Theme.emerald)
+                }
+
+                Section("Cloudflare Sync & Ring Security") {
+                    TextField("Worker URL", text: $store.workerURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Sync Token", text: $store.syncToken)
+                    SecureField("Ring AES-128 Key (32 hex)", text: $store.ringAuthKeyHex)
+                    TextField("Locked Ring Tag (e.g. 59)", text: $store.lockedRingTag)
+                        .textInputAutocapitalization(.never)
+                }
+            }
+            .navigationTitle("Ring Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                weightLbs = store.profile.weightLbs
+                heightFeet = store.profile.heightFeet
+                heightInches = store.profile.heightInches
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { store.send(.setSettingsPresented(false)) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save") { store.send(.saveSettings) }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
