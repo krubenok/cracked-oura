@@ -58,6 +58,12 @@ function utcOrOffsetDate(tzOffsetMin: number, epochMs = Date.now()): string {
   return `${y}-${m}-${day}`;
 }
 
+function prevDateKey(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 function normalizeProfile(row: { weight_lbs: number; height_feet: number; height_inches: number } | null): UserProfile {
   const weightLbs = Number(row?.weight_lbs ?? 195);
   const heightFeet = Number(row?.height_feet ?? 6);
@@ -137,9 +143,10 @@ export default {
         const tzOffset = Number(url.searchParams.get('tz') ?? 480); // default PST
         const today = utcOrOffsetDate(tzOffset);
         const selectedDate = url.searchParams.get('date') || today;
+        const prevDay = prevDateKey(selectedDate);
         const ringId = url.searchParams.get('ringId') || '0x59';
 
-        const [profileRow, statusRow, datesRes, dayEventsRes, metaRes, tagsRes] = await Promise.all([
+        const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes] = await Promise.all([
           env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
             .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
           env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
@@ -150,6 +157,9 @@ export default {
             .all<{ day_key: string }>(),
           env.DB.prepare('SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC')
             .bind(ringId, selectedDate)
+            .all<RawEventRow>(),
+          env.DB.prepare("SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? AND tag IN ('0x6a','0x5d') ORDER BY ring_ts ASC")
+            .bind(ringId, prevDay)
             .all<RawEventRow>(),
           env.DB.prepare('SELECT COUNT(*) as total, COALESCE(MAX(ring_ts), 0) as max_ts FROM ring_events WHERE ring_id = ?')
             .bind(ringId)
@@ -179,7 +189,11 @@ export default {
           availableDates,
           metaRes?.max_ts || 0,
           metaRes?.total || 0,
-          { ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null }
+          {
+            ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null,
+            prevEveningRows: prevEveningRes.results || [],
+            tzOffsetMin: tzOffset,
+          }
         );
 
         const ring = {

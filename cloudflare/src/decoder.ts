@@ -44,7 +44,12 @@ export function decodeDaySummary(
   availableDates: string[],
   maxRingTs: number,
   allTimeEvents: number,
-  options?: { fullSeries?: boolean; ringBootMs?: number | null }
+  options?: {
+    fullSeries?: boolean;
+    ringBootMs?: number | null;
+    prevEveningRows?: RawEventRow[];
+    tzOffsetMin?: number;
+  }
 ) {
   const tagCounts: Record<string, number> = {};
   const tempSeries: Array<{ ringTs: number; ts: number; t1: number; t2: number; t3: number; maxC: number; maxF: number }> = [];
@@ -78,6 +83,13 @@ export function decodeDaySummary(
   let activeKcalPerKg = 0;
   let totalKcalPerKg = 0;
 
+  const tzOffsetMin = typeof options?.tzOffsetMin === 'number' ? options.tzOffsetMin : 480;
+  // Compute local midnight for selectedDate so sleep window spans [prevDay 18:00, selectedDate 15:00]
+  const [selY, selM, selD] = selectedDate.split('-').map(Number);
+  const selectedMidnightMs = Date.UTC(selY, selM - 1, selD, 0, 0, 0) + tzOffsetMin * 60000;
+  const sleepWindowStartMs = selectedMidnightMs - 6 * 3600000; // 6:00 PM previous evening
+  const sleepWindowEndMs = selectedMidnightMs + 15 * 3600000;  // 3:00 PM selected day
+
   // Reconstruct true hardware-clock occurrence timestamps from ring_ts (100ms decisecond ticks).
   // event_time_ms is the BLE sync arrival time (>= true occurrence time), so the minimum
   // (event_time_ms - ring_ts * 100) across valid rows anchors the exact ring boot epoch.
@@ -85,11 +97,54 @@ export function decodeDaySummary(
     typeof options?.ringBootMs === 'number' && Number.isFinite(options.ringBootMs) && options.ringBootMs > 0
       ? options.ringBootMs
       : null;
-  for (const r of rows) {
+  const allClockRows = options?.prevEveningRows ? [...options.prevEveningRows, ...rows] : rows;
+  for (const r of allClockRows) {
     if (r.ring_ts > 0 && Number.isFinite(r.event_time_ms) && r.event_time_ms > 0) {
       const candidate = r.event_time_ms - r.ring_ts * 100;
       if (ringBootMs === null || candidate < ringBootMs) {
         ringBootMs = candidate;
+      }
+    }
+  }
+
+  // Seed overnight sleep streams with previous evening's sleep packets (>= 6:00 PM prev day)
+  if (options?.prevEveningRows && options.prevEveningRows.length > 0) {
+    for (const row of options.prevEveningRows) {
+      const bytes = hexToBytes(row.hex);
+      if (bytes.length < 6) continue;
+      const tag = bytes[0];
+      const payload = bytes.subarray(6);
+      const eventMs = ringBootMs !== null && row.ring_ts > 0
+        ? ringBootMs + row.ring_ts * 100
+        : row.event_time_ms;
+      if (eventMs < sleepWindowStartMs || eventMs >= selectedMidnightMs) continue;
+
+      if (tag === 0x5d && payload.length >= 2 && payload.length % 2 === 0) {
+        const pairCount = payload.length / 2;
+        for (let i = 0; i < payload.length; i += 2) {
+          const pairIdx = i / 2;
+          const sampleMs = eventMs - (pairCount - 1 - pairIdx) * 5 * 60000;
+          const bpm = payload[i];
+          const rmssd = payload[i + 1];
+          if (sampleMs >= sleepWindowStartMs && bpm > 25 && bpm < 230 && rmssd > 0 && rmssd < 250) {
+            overnightVitals.push({ ts: sampleMs, bpm, hrv: rmssd });
+          }
+        }
+      } else if (tag === 0x6a && payload.length >= 10) {
+        const motionCount = payload[6];
+        const sleepState = readInt8(payload, 7);
+        const avgHr = payload[0] * 0.5;
+        const breath = payload[4] / 8;
+        if (motionCount < 120 && sleepState >= 0 && sleepState < 3 && breath > 5 && breath < 40) {
+          breathSamples.push(breath);
+        }
+        sleepPeriodRecords.push({
+          ts: eventMs,
+          motion: motionCount,
+          sleepState,
+          hr: avgHr > 25 && avgHr < 220 ? avgHr : 0,
+          breath: breath > 5 && breath < 40 ? breath : 0,
+        });
       }
     }
   }
@@ -241,7 +296,7 @@ export function decodeDaySummary(
         if (bpm > 25 && bpm < 230) {
           allHrBpms.push(bpm);
           hrSeries.push({ ringTs: row.ring_ts, ts: sampleMs, bpm, min: bpm, max: bpm, beats: 1 });
-          if (rmssd > 0 && rmssd < 250) {
+          if (rmssd > 0 && rmssd < 250 && sampleMs <= sleepWindowEndMs) {
             overnightVitals.push({ ts: sampleMs, bpm, hrv: rmssd });
           }
         }
@@ -293,13 +348,15 @@ export function decodeDaySummary(
         if (breath > 5 && breath < 40) breathSamples.push(breath);
         if (avgHr > 25 && avgHr < 220) allHrBpms.push(Math.round(avgHr));
       }
-      sleepPeriodRecords.push({
-        ts: eventMs,
-        motion: motionCount,
-        sleepState,
-        hr: avgHr > 25 && avgHr < 220 ? avgHr : 0,
-        breath: breath > 5 && breath < 40 ? breath : 0,
-      });
+      if (eventMs <= sleepWindowEndMs) {
+        sleepPeriodRecords.push({
+          ts: eventMs,
+          motion: motionCount,
+          sleepState,
+          hr: avgHr > 25 && avgHr < 220 ? avgHr : 0,
+          breath: breath > 5 && breath < 40 ? breath : 0,
+        });
+      }
     }
   }
 

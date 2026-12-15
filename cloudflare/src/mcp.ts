@@ -138,13 +138,25 @@ async function loadRingAndProfile(env: Env, ringId = '0x59') {
   };
 }
 
-async function loadDaySummary(env: Env, date: string, ringId = '0x59') {
-  const [base, dayEventsRes] = await Promise.all([
+function prevDateKey(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetMin = 480) {
+  const prevDay = prevDateKey(date);
+  const [base, dayEventsRes, prevEveningRes] = await Promise.all([
     loadRingAndProfile(env, ringId),
     env.DB.prepare(
       'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
     )
       .bind(ringId, date)
+      .all<RawEventRow>(),
+    env.DB.prepare(
+      "SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? AND tag IN ('0x6a','0x5d') ORDER BY ring_ts ASC"
+    )
+      .bind(ringId, prevDay)
       .all<RawEventRow>(),
   ]);
 
@@ -155,7 +167,12 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59') {
     base.availableDates,
     base.maxRingTs,
     base.allTimeEvents,
-    { fullSeries: true, ringBootMs: base.ringBootMs }
+    {
+      fullSeries: true,
+      ringBootMs: base.ringBootMs,
+      prevEveningRows: prevEveningRes.results || [],
+      tzOffsetMin,
+    }
   );
 
   return { ...base, summary };
