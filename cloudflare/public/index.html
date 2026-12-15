@@ -1771,12 +1771,23 @@
         }
       }
       if (sum.readiness) {
-        const rs = Number(sum.readiness.score || 0);
-        const pct = Math.max(0, Math.min(1, rs / 100));
-        $('valReadiness').textContent = `${rs}`;
-        $('readinessStatus').textContent = sum.readiness.status || 'Good';
-        $('readinessSub').textContent = `${rs} / 100 · HRV, resting HR & recovery balance`;
-        $('readinessArc').style.strokeDashoffset = (circ * (1 - pct)).toFixed(2);
+        if (sum.readiness.isCalibrating || sum.readiness.score == null) {
+          const nights = Number(sum.readiness.baselineDaysAvailable || 0);
+          const pct = Math.max(0.06, Math.min(1, nights / 7));
+          $('valReadiness').textContent = `${nights}/7`;
+          $('readinessStatus').textContent = 'Calibrating';
+          $('readinessSub').textContent = `Building 7-night sleep baseline (${nights}/7 nights)${sum.readiness.provisionalScore != null ? ` · Provisional ${sum.readiness.provisionalScore}` : ''}`;
+          $('readinessArc').style.stroke = '#94a3b8';
+          $('readinessArc').style.strokeDashoffset = (circ * (1 - pct)).toFixed(2);
+        } else {
+          const rs = Number(sum.readiness.score || 0);
+          const pct = Math.max(0, Math.min(1, rs / 100));
+          $('valReadiness').textContent = `${rs}`;
+          $('readinessStatus').textContent = sum.readiness.status || 'Good';
+          $('readinessSub').textContent = `${rs} / 100 · HRV, resting HR & recovery balance`;
+          $('readinessArc').style.stroke = '#059669';
+          $('readinessArc').style.strokeDashoffset = (circ * (1 - pct)).toFixed(2);
+        }
       }
 
       // Heart Rate & HRV

@@ -167,6 +167,7 @@ export function decodeDaySummary(
     prevEveningRows?: RawEventRow[];
     tzOffsetMin?: number;
     activities?: ActivityRow[];
+    priorSleepNights?: number;
   }
 ) {
   const tagCounts: Record<string, number> = {};
@@ -1245,7 +1246,11 @@ export function decodeDaySummary(
     else if (readinessRhr >= 74) rhrImpact = -8;
     readinessScore += rhrImpact;
   }
-  if (nightlyMedianTempF !== null) {
+  const baselineDaysAvailable = options?.priorSleepNights ?? 0;
+  const isCalibratingReadiness = options?.priorSleepNights !== undefined && baselineDaysAvailable < 7;
+  const daysUntilCalibrated = Math.max(0, 7 - baselineDaysAvailable);
+
+  if (nightlyMedianTempF !== null && !isCalibratingReadiness) {
     if (nightlyMedianTempF >= 99.5 || nightlyMedianTempF <= 88.0) tempImpact = -4;
     else tempImpact = 2;
     readinessScore += tempImpact;
@@ -1292,8 +1297,12 @@ export function decodeDaySummary(
     activities: confirmedActivities,
     detectedActivities,
     readiness: {
-      score: readinessScore,
-      status: readinessStatus,
+      score: isCalibratingReadiness ? null : readinessScore,
+      provisionalScore: readinessScore,
+      status: isCalibratingReadiness ? 'Calibrating' : readinessStatus,
+      isCalibrating: isCalibratingReadiness,
+      baselineDaysAvailable,
+      daysUntilCalibrated,
       factors: {
         baseScore: 80,
         hrvImpact,

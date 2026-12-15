@@ -298,8 +298,12 @@ struct DashboardView: View {
     private var strainReadinessHero: some View {
         let strain = store.summary.dayStrain
         let readiness = store.summary.readiness
+        let isCalibrating = readiness?.isCurrentlyCalibrating ?? false
+        let calNights = readiness?.baselineDaysAvailable ?? 0
         let strainProgress = min(1.0, max(0.0, (strain?.score ?? 0) / 21.0))
-        let readinessProgress = min(1.0, max(0.0, Double(readiness?.score ?? 0) / 100.0))
+        let readinessProgress = isCalibrating
+            ? min(1.0, max(0.06, Double(calNights) / 7.0))
+            : min(1.0, max(0.0, Double(readiness?.score ?? 0) / 100.0))
 
         return HStack(spacing: 12) {
             NavigationLink(value: "strain") {
@@ -319,13 +323,13 @@ struct DashboardView: View {
             NavigationLink(value: "readiness") {
                 heroRingCard(
                     title: "READINESS",
-                    value: readiness.map { "\($0.score)" } ?? "—",
-                    denominator: readiness != nil ? "/ 100" : "",
-                    subtitle: readiness?.status ?? "Baseline",
+                    value: isCalibrating ? "\(calNights)/7" : (readiness?.score.map { "\($0)" } ?? "—"),
+                    denominator: isCalibrating ? "nights" : (readiness?.score != nil ? "/ 100" : ""),
+                    subtitle: isCalibrating ? "Calibrating" : (readiness?.status ?? "Baseline"),
                     progress: readinessProgress,
-                    accent: Theme.emerald,
-                    accentSoft: Theme.emeraldSoft,
-                    gradient: [Theme.emerald, Theme.blue]
+                    accent: isCalibrating ? Theme.textMuted : Theme.emerald,
+                    accentSoft: isCalibrating ? Theme.surfaceSubtle : Theme.emeraldSoft,
+                    gradient: isCalibrating ? [Theme.textMuted, Theme.blue.opacity(0.6)] : [Theme.emerald, Theme.blue]
                 )
             }
             .buttonStyle(.plain)

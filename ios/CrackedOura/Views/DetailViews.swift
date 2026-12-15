@@ -419,8 +419,13 @@ struct ReadinessDetailView: View {
     }
 
     private var heroHeader: some View {
+        let isCalibrating = readiness?.isCurrentlyCalibrating ?? false
+        let calNights = readiness?.baselineDaysAvailable ?? 0
+        let remaining = readiness?.daysUntilCalibrated ?? max(0, 7 - calNights)
         let score = readiness?.score ?? 0
-        let progress = min(1.0, max(0.0, Double(score) / 100.0))
+        let progress = isCalibrating
+            ? min(1.0, max(0.06, Double(calNights) / 7.0))
+            : min(1.0, max(0.0, Double(score) / 100.0))
 
         return VStack(spacing: 14) {
             ZStack {
@@ -429,28 +434,40 @@ struct ReadinessDetailView: View {
                 Circle()
                     .trim(from: 0, to: progress)
                     .stroke(
-                        LinearGradient(colors: [Theme.emerald, Theme.blue], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        LinearGradient(
+                            colors: isCalibrating ? [Theme.textMuted, Theme.blue.opacity(0.7)] : [Theme.emerald, Theme.blue],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
                         style: StrokeStyle(lineWidth: 11, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
 
                 VStack(spacing: 2) {
-                    Text("\(score)")
+                    Text(isCalibrating ? "\(calNights)/7" : "\(score)")
                         .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(Theme.textPrimary)
-                    Text("/ 100")
+                    Text(isCalibrating ? "sleep nights" : "/ 100")
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .foregroundStyle(Theme.textFaint)
                 }
             }
             .frame(width: 118, height: 118)
 
-            Text(readiness?.status ?? "Baseline")
+            Text(isCalibrating ? "Calibrating" : (readiness?.status ?? "Baseline"))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.emerald)
+                .foregroundStyle(isCalibrating ? Theme.textMuted : Theme.emerald)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(Theme.emeraldSoft))
+                .background(Capsule().fill(isCalibrating ? Theme.surfaceSubtle : Theme.emeraldSoft))
+
+            if isCalibrating {
+                Text("Building your personal 7-night sleep HRV, resting HR & skin temperature baselines (\(remaining) more \(remaining == 1 ? "night" : "nights") to go)\(readiness?.provisionalScore.map { " · Provisional \($0)" } ?? "").")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textMuted)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity)
         .editorialCard(padding: 20)
@@ -458,8 +475,9 @@ struct ReadinessDetailView: View {
 
     private var factorsCard: some View {
         let f = readiness?.factors
+        let isCalibrating = readiness?.isCurrentlyCalibrating ?? false
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Score Breakdown")
+            Text(isCalibrating ? "Provisional Factors" : "Score Breakdown")
                 .font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
 

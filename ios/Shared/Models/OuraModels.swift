@@ -249,9 +249,17 @@ public struct ReadinessFactors: Codable, Equatable, Sendable {
 }
 
 public struct ReadinessSummary: Codable, Equatable, Sendable {
-    public let score: Int
+    public let score: Int?
+    public let provisionalScore: Int?
     public let status: String
+    public let isCalibrating: Bool?
+    public let baselineDaysAvailable: Int?
+    public let daysUntilCalibrated: Int?
     public let factors: ReadinessFactors?
+
+    public var isCurrentlyCalibrating: Bool {
+        (isCalibrating ?? false) || score == nil
+    }
 }
 
 public struct DaySummary: Codable, Equatable, Sendable {

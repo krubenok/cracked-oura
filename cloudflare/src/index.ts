@@ -146,7 +146,7 @@ export default {
         const prevDay = prevDateKey(selectedDate);
         const ringId = url.searchParams.get('ringId') || '0x59';
 
-        const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes, activitiesRes] = await Promise.all([
+        const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes, activitiesRes, priorSleepRes] = await Promise.all([
           env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
             .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
           env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
@@ -179,6 +179,9 @@ export default {
             .bind(ringId, selectedDate)
             .all<ActivityRow>()
             .catch(() => ({ results: [] as ActivityRow[] })),
+          env.DB.prepare("SELECT COUNT(DISTINCT day_key) as nights FROM ring_events WHERE ring_id = ? AND day_key < ? AND tag = '0x6a'")
+            .bind(ringId, selectedDate)
+            .first<{ nights: number }>(),
         ]);
 
         const profile = normalizeProfile(profileRow);
@@ -198,6 +201,7 @@ export default {
             prevEveningRows: prevEveningRes.results || [],
             tzOffsetMin: tzOffset,
             activities: activitiesRes.results || [],
+            priorSleepNights: Number(priorSleepRes?.nights ?? 0),
           }
         );
 

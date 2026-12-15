@@ -147,7 +147,7 @@ function prevDateKey(dateStr: string): string {
 
 async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetMin = 480) {
   const prevDay = prevDateKey(date);
-  const [base, dayEventsRes, prevEveningRes, activitiesRes] = await Promise.all([
+  const [base, dayEventsRes, prevEveningRes, activitiesRes, priorSleepRes] = await Promise.all([
     loadRingAndProfile(env, ringId),
     env.DB.prepare(
       'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
@@ -165,6 +165,11 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetM
       .bind(ringId, date)
       .all<ActivityRow>()
       .catch(() => ({ results: [] as ActivityRow[] })),
+    env.DB.prepare(
+      "SELECT COUNT(DISTINCT day_key) as nights FROM ring_events WHERE ring_id = ? AND day_key < ? AND tag = '0x6a'"
+    )
+      .bind(ringId, date)
+      .first<{ nights: number }>(),
   ]);
 
   const summary = decodeDaySummary(
@@ -180,6 +185,7 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetM
       prevEveningRows: prevEveningRes.results || [],
       tzOffsetMin,
       activities: activitiesRes.results || [],
+      priorSleepNights: Number(priorSleepRes?.nights ?? 0),
     }
   );
 
@@ -1225,7 +1231,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       // Withhold official readinessScore (return null) while calibrating (<7 prior sleep-verified nights)
       let score: number | null = null;
       const factors: Record<string, unknown> = {
-        provisionalDecoderScore: summary.readiness.score,
+        provisionalDecoderScore: summary.readiness.provisionalScore,
         provisionalFactors: summary.readiness.factors,
       };
 
