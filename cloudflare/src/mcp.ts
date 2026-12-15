@@ -269,6 +269,8 @@ function summarizeDayCompact(
     steps: s.totalSteps,
     estimatedDistanceMiles: s.estDistanceMiles,
     restingKcal: s.restingKcal,
+    bmrFullDayKcal: s.bmrFullDayKcal,
+    trackedHours: s.trackedHours,
     activeKcal: s.activeKcal,
     totalKcal: s.totalKcal,
     activeMinutes: Number((s.activeSeconds / 60).toFixed(1)),
@@ -345,7 +347,6 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
 
   const activeDays = daySummaries.filter((d) => d.totalEvents > 0);
   const completeDays = activeDays.filter((d) => !d.isPartialDay);
-  const avgPool = completeDays.length > 0 ? completeDays : activeDays;
   const avg = (vals: number[]) =>
     vals.length > 0 ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : null;
 
@@ -355,17 +356,21 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
     requestedDays: clampedDays,
     daysWithData: activeDays.length,
     completeDaysCount: completeDays.length,
-    averagesIncludePartialDays: completeDays.length === 0,
-    averages: {
-      steps: avg(avgPool.map((d) => d.steps)),
-      restingKcal: avg(avgPool.map((d) => d.restingKcal)),
-      activeKcal: avg(avgPool.map((d) => d.activeKcal)),
-      totalKcal: avg(avgPool.map((d) => d.totalKcal)),
-      restingHrBpm: avg(avgPool.map((d) => d.heartRate?.restingBpm).filter((v): v is number => v != null)),
-      hrvRmssdMs: avg(avgPool.map((d) => d.hrvRmssdMs).filter((v): v is number => v != null)),
-      activeMinutes: avg(avgPool.map((d) => d.activeMinutes)),
-      vigorousMinutes: avg(avgPool.map((d) => d.vigorousMinutes)),
-    },
+    averagesNote: completeDays.length === 0
+      ? 'No complete days (>=70% coverage, non-today) yet; multi-day averages are withheld to avoid skewing with partial days.'
+      : null,
+    averages: completeDays.length > 0
+      ? {
+          steps: avg(completeDays.map((d) => d.steps)),
+          restingKcal: avg(completeDays.map((d) => d.restingKcal)),
+          activeKcal: avg(completeDays.map((d) => d.activeKcal)),
+          totalKcal: avg(completeDays.map((d) => d.totalKcal)),
+          restingHrBpm: avg(completeDays.map((d) => d.heartRate?.restingBpm).filter((v): v is number => v != null)),
+          hrvRmssdMs: avg(completeDays.map((d) => d.hrvRmssdMs).filter((v): v is number => v != null)),
+          activeMinutes: avg(completeDays.map((d) => d.activeMinutes)),
+          vigorousMinutes: avg(completeDays.map((d) => d.vigorousMinutes)),
+        }
+      : null,
     daily: daySummaries,
   };
 }
@@ -1055,53 +1060,54 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
         loadMultiDayTrends(env, baselineDays + 1, tzOffsetMin),
       ]);
 
-      // STRICT prior-days-only baseline (never includes the scored date or future dates!)
+      // STRICT prior-days-only sleep-verified baseline (never includes the scored date, future dates, or awake-only days!)
       const priorDays = trends.daily.filter((d) => d.date < date && d.totalEvents > 0);
-      const isCalibrating = priorDays.length < 7;
+      const priorSleepDays = priorDays.filter((d) => d.sleep?.avgHrvMs != null);
+      const isCalibrating = priorSleepDays.length < 7;
       const mean = (vals: number[]) =>
         vals.length > 0 ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : null;
 
-      // Prefer sleep-only HRV, sleep lowest HR, and sleep nightly median temp
-      const baseRhr = mean(priorDays.map((d) => d.sleep?.lowestHrBpm ?? d.heartRate?.restingBpm).filter((v): v is number => v != null));
-      const baseHrv = mean(priorDays.map((d) => d.sleep?.avgHrvMs ?? d.hrvRmssdMs).filter((v): v is number => v != null));
-      const baseTempF = mean(priorDays.map((d) => d.skinTemperature?.nightlyMedianF).filter((v): v is number => v != null));
+      // Sleep-only HRV, sleep lowest HR, and sleep nightly median temp
+      const baseRhr = mean(priorSleepDays.map((d) => d.sleep?.lowestHrBpm).filter((v): v is number => v != null));
+      const baseHrv = mean(priorSleepDays.map((d) => d.sleep?.avgHrvMs).filter((v): v is number => v != null));
+      const baseTempF = mean(priorSleepDays.map((d) => d.skinTemperature?.nightlyMedianF).filter((v): v is number => v != null));
 
-      const todayRhr = summary.sleep?.lowestHrBpm ?? summary.heartRate?.resting ?? null;
-      const todayHrv = summary.sleep?.avgHrvMs ?? summary.hrvRmssd ?? null;
+      const todayRhr = summary.sleep?.lowestHrBpm ?? null;
+      const todayHrv = summary.sleep?.avgHrvMs ?? null;
       const todayTempF = summary.nightlyMedianTempF;
       const priorDay = priorDays.length > 0 ? priorDays[priorDays.length - 1] : null;
 
-      // Use unified decoder readiness score while calibrating (<7 prior nights); blend baseline deltas once >=7 nights
-      let score = summary.readiness.score;
+      // Withhold official readinessScore (return null) while calibrating (<7 prior sleep-verified nights)
+      let score: number | null = null;
       const factors: Record<string, unknown> = {
-        unifiedDecoderScore: summary.readiness.score,
-        unifiedFactors: summary.readiness.factors,
+        provisionalDecoderScore: summary.readiness.score,
+        provisionalFactors: summary.readiness.factors,
       };
 
       if (!isCalibrating) {
-        score = 80;
+        let computed = 80;
         if (todayHrv !== null && baseHrv !== null) {
           const deltaPct = Number((((todayHrv - baseHrv) / Math.max(1, baseHrv)) * 100).toFixed(1));
           const pts = Math.max(-15, Math.min(12, Math.round(deltaPct * 0.5)));
-          score += pts;
-          factors.hrv = { currentMs: todayHrv, baselineMs: baseHrv, deltaPct, scoreImpact: pts };
+          computed += pts;
+          factors.hrv = { currentSleepMs: todayHrv, baselineSleepMs: baseHrv, deltaPct, scoreImpact: pts };
         }
         if (todayRhr !== null && baseRhr !== null) {
           const deltaBpm = Number((todayRhr - baseRhr).toFixed(1));
           const pts = Math.max(-12, Math.min(10, Math.round(-deltaBpm * 2)));
-          score += pts;
-          factors.restingHeartRate = { currentBpm: todayRhr, baselineBpm: baseRhr, deltaBpm, scoreImpact: pts };
+          computed += pts;
+          factors.restingHeartRate = { currentSleepLowestBpm: todayRhr, baselineSleepLowestBpm: baseRhr, deltaBpm, scoreImpact: pts };
         }
         if (todayTempF !== null && baseTempF !== null) {
           const deltaF = Number((todayTempF - baseTempF).toFixed(2));
           // Cap temperature impact at ±5 points
           const pts = Math.max(-5, Math.min(5, Math.abs(deltaF) >= 1.2 ? -5 : (Math.abs(deltaF) >= 0.7 ? -3 : 2)));
-          score += pts;
+          computed += pts;
           factors.skinTemperature = { currentNightlyMedianF: todayTempF, baselineNightlyMedianF: baseTempF, deltaF, scoreImpact: pts };
         }
         if (priorDay) {
           const strainPenalty = priorDay.activeKcal > 800 ? -6 : (priorDay.activeKcal > 500 ? -3 : 0);
-          score += strainPenalty;
+          computed += strainPenalty;
           factors.priorDayStrain = {
             date: priorDay.date,
             activeKcal: priorDay.activeKcal,
@@ -1110,24 +1116,29 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
             scoreImpact: strainPenalty,
           };
         }
-        score = Math.max(20, Math.min(100, score));
+        score = Math.max(20, Math.min(100, computed));
       } else {
-        factors.hrv = { currentMs: todayHrv, priorBaselineMs: baseHrv, note: `Calibrating (${priorDays.length}/7 prior days)` };
-        factors.restingHeartRate = { currentBpm: todayRhr, priorBaselineBpm: baseRhr };
+        factors.hrv = {
+          currentSleepMs: todayHrv,
+          priorSleepBaselineMs: baseHrv,
+          note: `Calibrating (${priorSleepDays.length}/7 prior sleep-verified nights)`,
+        };
+        factors.restingHeartRate = { currentSleepLowestBpm: todayRhr, priorSleepBaselineBpm: baseRhr };
         factors.skinTemperature = { currentNightlyMedianF: todayTempF, priorBaselineNightlyMedianF: baseTempF };
       }
 
-      const status = isCalibrating
+      const status = isCalibrating || score === null
         ? 'Calibrating'
         : (score >= 82 ? 'Optimal' : (score >= 68 ? 'Good' : 'Pay Attention'));
 
       return {
         date,
         readinessScore: score,
+        provisionalScore: summary.readiness.score,
         status,
         isCalibrating,
-        baselineDaysAvailable: priorDays.length,
-        daysUntilCalibrated: Math.max(0, 7 - priorDays.length),
+        baselineDaysAvailable: priorSleepDays.length,
+        daysUntilCalibrated: Math.max(0, 7 - priorSleepDays.length),
         ringBatteryLevel: ring.batteryLevel,
         factors,
         sleep: summary.sleep
@@ -1148,10 +1159,12 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       const allSeries = summary.heartRate?.series || [];
       const sleepStart = summary.sleep?.bedtimeMs ?? null;
       const sleepEnd = summary.sleep?.wakeTimeMs ?? null;
+      const eveningSleepStart = summary.eveningSleepStartMs ?? null;
 
-      // Exclude overnight sleep window from daytime stress analysis!
+      // Exclude BOTH overnight morning sleep AND same-evening bedtime sleep from daytime stress & HR zones!
       const daytimeSeries = allSeries.filter((pt) => {
         if (sleepStart !== null && sleepEnd !== null && pt.ts >= sleepStart && pt.ts <= sleepEnd) return false;
+        if (eveningSleepStart !== null && pt.ts >= eveningSleepStart) return false;
         return true;
       });
 
@@ -1235,6 +1248,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
         sleepExcluded: sleepStart !== null && sleepEnd !== null
           ? { start: formatLocalTime(sleepStart, tzOffsetMin), end: formatLocalTime(sleepEnd, tzOffsetMin) }
           : null,
+        eveningSleepExcludedFrom: eveningSleepStart !== null ? formatLocalTime(eveningSleepStart, tzOffsetMin) : null,
         restingBpm,
         maxHrFixed: maxHr,
         zoneMethod: 'Heart-Rate Reserve (Karvonen, 1-min median awake HR)',
