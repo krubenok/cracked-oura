@@ -177,7 +177,10 @@ export function decodeDaySummary(
       const t3 = readUInt16LE(payload, 4) / 100;
       const maxC = Math.max(t1, t2, t3);
       const maxF = (maxC * 9) / 5 + 32;
-      tempSeries.push({ ringTs: row.ring_ts, ts: eventMs, t1, t2, t3, maxC, maxF });
+      // Reject off-finger / cold ambient readings (< 85°F) and impossible spikes (> 106°F)
+      if (maxF >= 85.0 && maxF <= 106.0) {
+        tempSeries.push({ ringTs: row.ring_ts, ts: eventMs, t1, t2, t3, maxC, maxF });
+      }
     } else if (tag === 0x47 && payload.length >= 4) {
       const orientation = payload[0] >> 5;
       const motionSeconds = payload[0] & 0x1f;
@@ -209,10 +212,7 @@ export function decodeDaySummary(
 
       totalSteps += estSteps;
       if (rhythmicGait || highIntensity > 0) activeSeconds += motionSeconds;
-      highIntensitySeconds += highIntensity;
       if (estMet > peakMet) peakMet = estMet;
-      totalKcalPerKg += ((estMet * 3.5) / 200) * 0.5;
-      activeKcalPerKg += ((Math.max(0, estMet - 1.0) * 3.5) / 200) * 0.5;
     } else if (tag === 0x50 && payload.length >= 2) {
       for (let i = 1; i < payload.length; i++) {
         const b = payload[i];
@@ -225,7 +225,8 @@ export function decodeDaySummary(
       for (let i = 0; i + 1 < payload.length; i += 2) {
         const ibi = (payload[i + 1] & 0x07) | (payload[i] << 3);
         const q = (payload[i + 1] >> 3) & 0x03;
-        if (q === 1 && ibi >= 300 && ibi <= 2000) {
+        // Strict physiological IBI bounds: 333-1500 ms (40-180 bpm) eliminates stuck 30 bpm artifacts
+        if (q === 1 && ibi >= 333 && ibi <= 1500) {
           allIbis.push(ibi);
           const bpm = Math.round(60000 / ibi);
           hrBpm.push(bpm);
@@ -255,19 +256,19 @@ export function decodeDaySummary(
       ];
       const validRawBpms: number[] = [];
       for (const ibi of rawIbis) {
-        if (ibi >= 300 && ibi <= 2000) {
+        if (ibi >= 333 && ibi <= 1500) {
           validRawBpms.push(Math.round(60000 / ibi));
         }
       }
-      // Reject single-beat optical motion/sleep artifacts (>35 bpm away from packet median)
+      // Reject single-beat optical motion/sleep artifacts (>25 bpm away from packet median)
       let hrBpm: number[] = [];
       if (validRawBpms.length > 0) {
         const sorted = [...validRawBpms].sort((a, b) => a - b);
         const median = sorted[Math.floor(sorted.length / 2)];
-        hrBpm = validRawBpms.filter((b) => Math.abs(b - median) <= 35);
+        hrBpm = validRawBpms.filter((v) => Math.abs(v - median) <= 25);
       }
       for (const ibi of rawIbis) {
-        if (ibi >= 300 && ibi <= 2000) {
+        if (ibi >= 333 && ibi <= 1500) {
           const bpm = Math.round(60000 / ibi);
           if (hrBpm.includes(bpm)) {
             allIbis.push(ibi);
@@ -527,28 +528,33 @@ export function decodeDaySummary(
     for (let t = startBucket; t <= endBucket; t += epochMs) {
       const mb = motionByBucket.get(t);
       const vb = vitalByBucket.get(t);
-      // Never hallucinate sleep for empty buckets that have neither 0x6a nor 0x5d data
-      if (!mb && !vb) continue;
       const progress = (t - startBucket) / Math.max(epochMs, endBucket - startBucket);
-      const bpm = vb?.bpm ?? (mb && mb.hrVals.length > 0 ? Math.round(mb.hrVals.reduce((a, c) => a + c, 0) / mb.hrVals.length) : nightBaseHr + 4);
-      const hrv = vb?.hrv ?? nightAvgHrv;
-      const motionAvg = mb && mb.total > 0 ? mb.motionSum / mb.total : 0;
+      const isFirstEpoch = t === startBucket;
 
       let stage: SleepStage;
-      if (motionAvg >= 3.0 || bpm >= nightBaseHr + 16) {
+      if (!mb && !vb) {
+        // Account for internal missing epochs so stage totals sum exactly to timeInBedMin
         stage = 'awake';
       } else {
-        sleepBuckets += 1;
-        if (motionAvg >= 0.8) restlessBuckets += 1;
-        // Physiological sleep stage classification (Deep early + low HR + still; REM mid/late + variable/higher HR & HRV)
-        const deepThreshold = progress < 0.55 ? nightBaseHr + 4 : nightBaseHr + 2;
-        const remHrThreshold = progress > 0.30 ? nightBaseHr + 4 : nightBaseHr + 7;
-        if (motionAvg < 0.35 && bpm <= deepThreshold && hrv >= nightAvgHrv * 0.78) {
-          stage = 'deep';
-        } else if (motionAvg < 0.5 && ((bpm >= remHrThreshold && bpm <= nightBaseHr + 14) || (progress > 0.45 && hrv >= nightAvgHrv * 1.12))) {
-          stage = 'rem';
+        const bpm = vb?.bpm ?? (mb && mb.hrVals.length > 0 ? Math.round(mb.hrVals.reduce((a, c) => a + c, 0) / mb.hrVals.length) : nightBaseHr + 4);
+        const hrv = vb?.hrv ?? nightAvgHrv;
+        const motionAvg = mb && mb.total > 0 ? mb.motionSum / mb.total : 0;
+
+        if (isFirstEpoch || motionAvg >= 3.0 || bpm >= nightBaseHr + 16) {
+          stage = 'awake';
         } else {
-          stage = 'light';
+          sleepBuckets += 1;
+          if (motionAvg >= 0.8) restlessBuckets += 1;
+          // Calibrated sleep stage classification targeting realistic 15-25% Deep and 18-25% REM
+          const deepThreshold = progress < 0.45 ? nightBaseHr + 2.5 : nightBaseHr + 1.0;
+          const remHrThreshold = progress > 0.25 ? nightBaseHr + 3.5 : nightBaseHr + 6.5;
+          if (progress < 0.65 && motionAvg < 0.2 && bpm <= deepThreshold && hrv >= nightAvgHrv * 0.90) {
+            stage = 'deep';
+          } else if (motionAvg < 0.45 && ((bpm >= remHrThreshold && bpm <= nightBaseHr + 14) || (progress > 0.35 && hrv >= nightAvgHrv * 1.08))) {
+            stage = 'rem';
+          } else {
+            stage = 'light';
+          }
         }
       }
 
@@ -566,8 +572,8 @@ export function decodeDaySummary(
     }
 
     const durationMin = stageMins.deep + stageMins.light + stageMins.rem;
-    const totalMin = Math.max(5, durationMin + stageMins.awake);
-    const efficiencyPct = Math.max(0, Math.min(100, Math.round((durationMin / totalMin) * 100)));
+    const accountedTimeInBedMin = durationMin + stageMins.awake;
+    const efficiencyPct = Math.max(0, Math.min(100, Math.round((durationMin / Math.max(5, accountedTimeInBedMin)) * 100)));
     const restfulnessPct = sleepBuckets > 0
       ? Math.max(0, Math.min(100, Math.round(((sleepBuckets - restlessBuckets) / sleepBuckets) * 100)))
       : 90;
@@ -588,9 +594,9 @@ export function decodeDaySummary(
       score,
       scoreStatus,
       durationMin,
-      timeInBedMin,
+      timeInBedMin: accountedTimeInBedMin,
       efficiencyPct,
-      latencyMin,
+      latencyMin: Math.max(5, latencyMin),
       restfulnessPct,
       bedtimeMs,
       wakeTimeMs,
@@ -631,44 +637,140 @@ export function decodeDaySummary(
     }
   }
 
+  // Neighbor-consistent HR artifact rejection + time-weighted daily/awake/sleep HR stats
+  hrSeries.sort((a, b) => a.ts - b.ts);
+  const motionByMin = new Map<number, number>();
+  for (const m of motionEvents) {
+    const k = Math.floor(m.ts / 60000);
+    motionByMin.set(k, Math.max(motionByMin.get(k) ?? 1.0, m.estMet));
+  }
+  const cleanHrSeries = hrSeries.filter((pt, i) => {
+    if (pt.bpm < 40 || pt.bpm > 195) return false;
+    const prev = i > 0 ? hrSeries[i - 1].bpm : pt.bpm;
+    const next = i < hrSeries.length - 1 ? hrSeries[i + 1].bpm : pt.bpm;
+    const met = motionByMin.get(Math.floor(pt.ts / 60000)) ?? 1.0;
+    // Reject isolated optical spike > 40 bpm above both neighbors while sedentary (< 2.0 MET)
+    if (met < 2.0 && pt.bpm - prev > 40 && pt.bpm - next > 40) return false;
+    return true;
+  });
+
+  // Time-weighted 5-minute HR buckets so 500 sleep readings/hr don't drown out 25 awake readings/hr
+  const hr5mBuckets = new Map<number, number[]>();
+  const awake5mBuckets = new Map<number, number[]>();
+  const sleep5mBuckets = new Map<number, number[]>();
+  for (const pt of cleanHrSeries) {
+    const k = Math.floor(pt.ts / 300000);
+    const arr = hr5mBuckets.get(k) || [];
+    arr.push(pt.bpm);
+    hr5mBuckets.set(k, arr);
+    const inSleep = sleep?.bedtimeMs != null && sleep?.wakeTimeMs != null && pt.ts >= sleep.bedtimeMs && pt.ts <= sleep.wakeTimeMs;
+    const targetMap = inSleep ? sleep5mBuckets : awake5mBuckets;
+    const tArr = targetMap.get(k) || [];
+    tArr.push(pt.bpm);
+    targetMap.set(k, tArr);
+  }
+  const bucketAvg = (m: Map<number, number[]>): number | null => {
+    if (m.size === 0) return null;
+    const meds = Array.from(m.values()).map((arr) => {
+      const s = [...arr].sort((a, b) => a - b);
+      return s[Math.floor(s.length / 2)];
+    });
+    return Math.round(meds.reduce((a, b) => a + b, 0) / meds.length);
+  };
+  const timeWeightedAvgHr = bucketAvg(hr5mBuckets);
+  const awakeAvgHr = bucketAvg(awake5mBuckets);
+  const sleepAvgHr = bucketAvg(sleep5mBuckets);
+  const cleanRestingHr = sleep?.lowestHrBpm ?? restingHr;
+
+  const cleanHeartRate = cleanHrSeries.length > 0
+    ? {
+        latest: cleanHrSeries[cleanHrSeries.length - 1].bpm,
+        resting: cleanRestingHr,
+        avg: timeWeightedAvgHr ?? Math.round(cleanHrSeries.reduce((a, b) => a + b.bpm, 0) / cleanHrSeries.length),
+        awakeAvg: awakeAvgHr,
+        sleepAvg: sleepAvgHr,
+        min: Math.min(...cleanHrSeries.map((p) => p.bpm)),
+        max: Math.max(...cleanHrSeries.map((p) => p.bpm)),
+        beatCount: cleanHrSeries.reduce((s, p) => s + p.beats, 0),
+        series: full ? cleanHrSeries : cleanHrSeries.slice(-160),
+      }
+    : heartRate;
+
+  // Smooth isolated single 30-second MET spikes and compute realistic Active Burn (>1.75 MET) & Vigorous (>=6.0 MET)
+  for (let i = 1; i < motionEvents.length - 1; i++) {
+    if (motionEvents[i - 1].estMet < 1.5 && motionEvents[i + 1].estMet < 1.5 && motionEvents[i].estMet > 3.5) {
+      motionEvents[i].estMet = Number(((motionEvents[i - 1].estMet + motionEvents[i + 1].estMet) / 2 + 0.4).toFixed(2));
+    }
+  }
+  activeKcalPerKg = 0;
+  highIntensitySeconds = 0;
+  let smoothedPeakMet = 1.0;
+  for (const m of motionEvents) {
+    if (m.estMet > smoothedPeakMet) smoothedPeakMet = m.estMet;
+    if (m.estMet >= 6.0) highIntensitySeconds += 30;
+    // Only count active burn above 1.75 MET (prevents normal desk fidgeting from inflating active calories)
+    if (m.estMet > 1.75) {
+      activeKcalPerKg += (((m.estMet - 1.0) * 3.5) / 200) * 0.5;
+    }
+  }
+  for (const am of activityMets) {
+    if (am.met > smoothedPeakMet) smoothedPeakMet = am.met;
+  }
+  peakMet = smoothedPeakMet;
+
+  // Full-day BMR resting burn (Mifflin-St Jeor, default age 34) across elapsed hours of selectedDate
+  const bmrDailyKcal = 10 * profile.weightKg + 6.25 * profile.heightCm - 5 * 34 + 5;
+  const nowMs = Date.now();
+  const isTodaySelected = nowMs >= selectedMidnightMs && nowMs < selectedMidnightMs + 86400000;
+  const elapsedHours = isTodaySelected
+    ? Math.max(0.25, Math.min(24, (nowMs - selectedMidnightMs) / 3600000))
+    : 24;
+  const restingKcal = Math.round((bmrDailyKcal / 24) * elapsedHours);
+  const activeKcal = Math.round(activeKcalPerKg * profile.weightKg);
+  const totalKcal = restingKcal + activeKcal;
+  const motionCoveragePct = Math.min(100, Math.round(((motionEvents.length * 0.5) / Math.max(1, elapsedHours * 60)) * 100));
+
+  // Nightly sleep-only median skin temp (>= 85°F on-finger readings only)
+  const sleepTemps = sleep?.bedtimeMs != null && sleep?.wakeTimeMs != null
+    ? tempSeries.filter((t) => t.ts >= sleep!.bedtimeMs! && t.ts <= sleep!.wakeTimeMs!)
+    : [];
+  let nightlyMedianTempF: number | null = null;
+  if (sleepTemps.length > 0) {
+    const s = sleepTemps.map((t) => t.maxF).sort((a, b) => a - b);
+    nightlyMedianTempF = Number(s[Math.floor(s.length / 2)].toFixed(1));
+  }
   const latestTemp = tempSeries.length > 0 ? tempSeries[tempSeries.length - 1] : null;
   const heightM = profile.heightCm / 100;
   const estDistanceMiles = Number(((totalSteps * heightM * 0.43) / 1609.344).toFixed(2));
-  const activeKcal = Math.round(activeKcalPerKg * profile.weightKg);
-  const totalKcal = Math.round(totalKcalPerKg * profile.weightKg);
 
-  // WHOOP-style logarithmic Day Strain (0.0 – 21.0) combining metabolic, vigorous & time-weighted cardio load.
-  // Aggregate HR into 1-minute buckets (by median BPM) so high-frequency overnight IBI packets (20k+ beats)
-  // and single-beat PPG glitches never inflate strain.
+  // WHOOP-style logarithmic Day Strain (0.0 – 21.0) using HRR (Karvonen) zones with fixed maxHr = 186
   const vigorousMin = highIntensitySeconds / 60;
   let cardioLoad = 0;
   const hrZoneMinutes = { z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 };
-  let maxHrEst = 188;
-  if (hrSeries.length > 0) {
+  const maxHrEst = 186;
+  const zoneRhr = cleanRestingHr ?? 52;
+  const hrr = Math.max(60, maxHrEst - zoneRhr);
+  if (cleanHrSeries.length > 0) {
     const minuteBuckets = new Map<number, number[]>();
-    for (const pt of hrSeries) {
+    for (const pt of cleanHrSeries) {
       const minKey = Math.floor(pt.ts / 60000);
       const arr = minuteBuckets.get(minKey) || [];
       arr.push(pt.bpm);
       minuteBuckets.set(minKey, arr);
     }
-    const minuteMedians: number[] = [];
     for (const bpms of minuteBuckets.values()) {
       const sorted = bpms.sort((a, b) => a - b);
-      minuteMedians.push(sorted[Math.floor(sorted.length / 2)]);
-    }
-    maxHrEst = Math.max(188, Math.min(210, Math.max(...minuteMedians, 0)));
-    for (const bpm of minuteMedians) {
-      const pct = bpm / maxHrEst;
-      if (pct >= 0.90) { cardioLoad += 8.0; hrZoneMinutes.z5 += 1; }
-      else if (pct >= 0.80) { cardioLoad += 5.0; hrZoneMinutes.z4 += 1; }
-      else if (pct >= 0.70) { cardioLoad += 2.5; hrZoneMinutes.z3 += 1; }
-      else if (pct >= 0.60) { cardioLoad += 1.0; hrZoneMinutes.z2 += 1; }
+      const bpm = sorted[Math.floor(sorted.length / 2)];
+      const hrrPct = (bpm - zoneRhr) / hrr;
+      if (hrrPct >= 0.85) { cardioLoad += 8.0; hrZoneMinutes.z5 += 1; }
+      else if (hrrPct >= 0.70) { cardioLoad += 5.0; hrZoneMinutes.z4 += 1; }
+      else if (hrrPct >= 0.60) { cardioLoad += 2.5; hrZoneMinutes.z3 += 1; }
+      else if (hrrPct >= 0.50) { cardioLoad += 1.0; hrZoneMinutes.z2 += 1; }
       else { hrZoneMinutes.z1 += 1; }
     }
   }
-  const activeKcalLoad = Number((activeKcal * 0.45).toFixed(1));
-  const vigorousLoad = Number((vigorousMin * 6.5).toFixed(1));
+  const activeKcalLoad = Number((activeKcal * 0.55).toFixed(1));
+  const vigorousLoad = Number((vigorousMin * 8.0).toFixed(1));
   const cardioLoadWeighted = Number((cardioLoad * 3.0).toFixed(1));
   const peakMetLoad = Number((Math.max(0, peakMet - 3.0) * 6).toFixed(1));
   const rawStrainLoad = Number((activeKcalLoad + vigorousLoad + cardioLoadWeighted + peakMetLoad).toFixed(1));
@@ -682,7 +784,7 @@ export function decodeDaySummary(
     : strainScore >= 6 ? 'Light'
     : 'Restorative';
 
-  // Detect contiguous effort bouts (>= 2.5 MET or >= 5s high intensity, bridging <= 2.5 min gaps)
+  // Detect ALL contiguous effort bouts (>= 2.5 MET or >= 5s high intensity, bridging <= 2.5 min gaps) — uncapped!
   const effortBouts: Array<{
     startMs: number;
     endMs: number;
@@ -697,7 +799,7 @@ export function decodeDaySummary(
     const activeWins = motionEvents.filter((m) => m.estMet >= 2.5 || m.highIntensity >= 5);
     let cur: typeof activeWins = [];
     const flushBout = () => {
-      if (cur.length < 2) { cur = []; return; } // at least 1 minute of effort
+      if (cur.length < 2) { cur = []; return; }
       const startMs = cur[0].ts;
       const endMs = cur[cur.length - 1].ts + 30000;
       const durationMin = Number((Math.max(0.5, (endMs - startMs) / 60000)).toFixed(1));
@@ -706,7 +808,7 @@ export function decodeDaySummary(
       const bSteps = cur.reduce((s, m) => s + m.estSteps, 0);
       const bHighSec = cur.reduce((s, m) => s + m.highIntensity, 0);
       const bKcal = Math.round(
-        cur.reduce((s, m) => s + ((Math.max(0, m.estMet - 1.0) * 3.5) / 200) * 0.5, 0) * profile.weightKg
+        cur.reduce((s, m) => s + (m.estMet > 1.75 ? ((Math.max(0, m.estMet - 1.0) * 3.5) / 200) * 0.5 : 0), 0) * profile.weightKg
       );
       effortBouts.push({ startMs, endMs, durationMin, peakMet: bPeakMet, avgMet: bAvgMet, estSteps: bSteps, estKcal: bKcal, highIntensitySec: bHighSec });
       cur = [];
@@ -720,26 +822,29 @@ export function decodeDaySummary(
     flushBout();
   }
 
-  // Daily Readiness (0 – 100) from HRV, resting HR, skin temp, and sleep
+  // Unified Daily Readiness (0 – 100) using sleep-only HRV, sleep lowest HR, nightly median temp (±5 cap), and sleep duration
+  const readinessHrv = sleep?.avgHrvMs ?? hrvRmssd;
+  const readinessRhr = sleep?.lowestHrBpm ?? cleanRestingHr;
   let readinessScore = 80;
   let hrvImpact = 0;
   let rhrImpact = 0;
   let tempImpact = 0;
   let sleepImpact = 0;
-  if (hrvRmssd !== null) {
-    if (hrvRmssd >= 65) hrvImpact = 7;
-    else if (hrvRmssd >= 45) hrvImpact = 2;
+  if (readinessHrv !== null) {
+    if (readinessHrv >= 65) hrvImpact = 7;
+    else if (readinessHrv >= 45) hrvImpact = 2;
     else hrvImpact = -10;
     readinessScore += hrvImpact;
   }
-  if (restingHr !== null) {
-    if (restingHr <= 58) rhrImpact = 5;
-    else if (restingHr <= 66) rhrImpact = 1;
-    else if (restingHr >= 74) rhrImpact = -8;
+  if (readinessRhr !== null) {
+    if (readinessRhr <= 55) rhrImpact = 5;
+    else if (readinessRhr <= 65) rhrImpact = 1;
+    else if (readinessRhr >= 74) rhrImpact = -8;
     readinessScore += rhrImpact;
   }
-  if (latestTemp && (latestTemp.maxF >= 99.5 || latestTemp.maxF <= 80.0)) {
-    tempImpact = -6;
+  if (nightlyMedianTempF !== null) {
+    if (nightlyMedianTempF >= 99.5 || nightlyMedianTempF <= 88.0) tempImpact = -4;
+    else tempImpact = 2;
     readinessScore += tempImpact;
   }
   if (sleep && sleep.durationMin > 0) {
@@ -769,7 +874,9 @@ export function decodeDaySummary(
         peakMetLoad,
         maxHrEst,
         hrZoneMinutes,
-        effortBouts: effortBouts.slice(-15),
+        effortBouts,
+        totalEffortBouts: effortBouts.length,
+        truncated: false,
       },
     },
     readiness: {
@@ -783,14 +890,17 @@ export function decodeDaySummary(
         sleepImpact,
       },
     },
-    heartRate,
-    hrvRmssd,
+    heartRate: cleanHeartRate,
+    hrvRmssd: readinessHrv,
     spo2Avg,
     breathAvg,
     sleep,
     latestTemp,
+    nightlyMedianTempF,
     tempSeries: full ? tempSeries : tempSeries.slice(-160),
     motionCount: motionEvents.length,
+    motionCoveragePct,
+    isPartialDay: isTodaySelected || motionCoveragePct < 70,
     motionEvents: full ? motionEvents : motionEvents.slice(-240),
     activityMets: full ? activityMets : activityMets.slice(-120),
     totalSteps,
@@ -798,6 +908,7 @@ export function decodeDaySummary(
     activeSeconds,
     highIntensitySeconds,
     peakMet: Number(peakMet.toFixed(1)),
+    restingKcal,
     activeKcal,
     totalKcal,
     stateTransitions: full ? stateTransitions : stateTransitions.slice(-40),

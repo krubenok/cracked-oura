@@ -249,6 +249,8 @@ function summarizeDayCompact(
   return {
     date,
     totalEvents: s.totalEvents,
+    motionCoveragePct: s.motionCoveragePct,
+    isPartialDay: s.isPartialDay,
     dayStrain: s.dayStrain,
     readiness: s.readiness,
     heartRate: s.heartRate
@@ -256,6 +258,8 @@ function summarizeDayCompact(
           latestBpm: s.heartRate.latest,
           restingBpm: s.heartRate.resting,
           avgBpm: s.heartRate.avg,
+          awakeAvgBpm: 'awakeAvg' in s.heartRate ? s.heartRate.awakeAvg : null,
+          sleepAvgBpm: 'sleepAvg' in s.heartRate ? s.heartRate.sleepAvg : null,
           minBpm: s.heartRate.min,
           maxBpm: s.heartRate.max,
           beatCount: s.heartRate.beatCount,
@@ -264,16 +268,18 @@ function summarizeDayCompact(
     hrvRmssdMs: s.hrvRmssd,
     steps: s.totalSteps,
     estimatedDistanceMiles: s.estDistanceMiles,
+    restingKcal: s.restingKcal,
     activeKcal: s.activeKcal,
     totalKcal: s.totalKcal,
     activeMinutes: Number((s.activeSeconds / 60).toFixed(1)),
     vigorousMinutes: Number((s.highIntensitySeconds / 60).toFixed(1)),
     peakMet: s.peakMet,
-    skinTemperature: s.latestTemp
+    skinTemperature: s.latestTemp || s.nightlyMedianTempF !== null
       ? {
-          latestF: Number(s.latestTemp.maxF.toFixed(1)),
-          latestC: Number(s.latestTemp.maxC.toFixed(2)),
-          measuredAt: formatLocalTime(s.latestTemp.ts, tzOffsetMin),
+          nightlyMedianF: s.nightlyMedianTempF,
+          latestF: s.latestTemp ? Number(s.latestTemp.maxF.toFixed(1)) : null,
+          latestC: s.latestTemp ? Number(s.latestTemp.maxC.toFixed(2)) : null,
+          measuredAt: s.latestTemp ? formatLocalTime(s.latestTemp.ts, tzOffsetMin) : null,
         }
       : null,
     spo2AvgPct: s.spo2Avg,
@@ -307,24 +313,39 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
 
   const daySummaries = await Promise.all(
     candidateDates.map(async (dayKey) => {
-      const res = await env.DB.prepare(
-        'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
-      )
-        .bind(ringId, dayKey)
-        .all<RawEventRow>();
+      const prevDay = prevDateKey(dayKey);
+      const [res, prevEveningRes] = await Promise.all([
+        env.DB.prepare(
+          'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
+        )
+          .bind(ringId, dayKey)
+          .all<RawEventRow>(),
+        env.DB.prepare(
+          "SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? AND tag IN ('0x6a','0x5d') ORDER BY ring_ts ASC"
+        )
+          .bind(ringId, prevDay)
+          .all<RawEventRow>(),
+      ]);
       const decoded = decodeDaySummary(
         res.results || [],
         base.profile,
         dayKey,
         base.availableDates,
         base.maxRingTs,
-        base.allTimeEvents
+        base.allTimeEvents,
+        {
+          ringBootMs: base.ringBootMs,
+          prevEveningRows: prevEveningRes.results || [],
+          tzOffsetMin,
+        }
       );
       return summarizeDayCompact(dayKey, decoded, tzOffsetMin);
     })
   );
 
   const activeDays = daySummaries.filter((d) => d.totalEvents > 0);
+  const completeDays = activeDays.filter((d) => !d.isPartialDay);
+  const avgPool = completeDays.length > 0 ? completeDays : activeDays;
   const avg = (vals: number[]) =>
     vals.length > 0 ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : null;
 
@@ -333,14 +354,17 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
     profile: base.profile,
     requestedDays: clampedDays,
     daysWithData: activeDays.length,
+    completeDaysCount: completeDays.length,
+    averagesIncludePartialDays: completeDays.length === 0,
     averages: {
-      steps: avg(activeDays.map((d) => d.steps)),
-      activeKcal: avg(activeDays.map((d) => d.activeKcal)),
-      totalKcal: avg(activeDays.map((d) => d.totalKcal)),
-      restingHrBpm: avg(activeDays.map((d) => d.heartRate?.restingBpm).filter((v): v is number => v != null)),
-      hrvRmssdMs: avg(activeDays.map((d) => d.hrvRmssdMs).filter((v): v is number => v != null)),
-      activeMinutes: avg(activeDays.map((d) => d.activeMinutes)),
-      vigorousMinutes: avg(activeDays.map((d) => d.vigorousMinutes)),
+      steps: avg(avgPool.map((d) => d.steps)),
+      restingKcal: avg(avgPool.map((d) => d.restingKcal)),
+      activeKcal: avg(avgPool.map((d) => d.activeKcal)),
+      totalKcal: avg(avgPool.map((d) => d.totalKcal)),
+      restingHrBpm: avg(avgPool.map((d) => d.heartRate?.restingBpm).filter((v): v is number => v != null)),
+      hrvRmssdMs: avg(avgPool.map((d) => d.hrvRmssdMs).filter((v): v is number => v != null)),
+      activeMinutes: avg(avgPool.map((d) => d.activeMinutes)),
+      vigorousMinutes: avg(avgPool.map((d) => d.vigorousMinutes)),
     },
     daily: daySummaries,
   };
@@ -1027,106 +1051,141 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     case 'get_readiness_and_recovery': {
       const baselineDays = Math.max(3, Math.min(30, Number(args.baseline_days ?? 14)));
       const [{ ring, summary }, trends] = await Promise.all([
-        loadDaySummary(env, date),
-        loadMultiDayTrends(env, baselineDays, tzOffsetMin),
+        loadDaySummary(env, date, '0x59', tzOffsetMin),
+        loadMultiDayTrends(env, baselineDays + 1, tzOffsetMin),
       ]);
 
+      // STRICT prior-days-only baseline (never includes the scored date or future dates!)
       const priorDays = trends.daily.filter((d) => d.date < date && d.totalEvents > 0);
-      const baselinePool = priorDays.length > 0 ? priorDays : trends.daily.filter((d) => d.totalEvents > 0);
+      const isCalibrating = priorDays.length < 7;
       const mean = (vals: number[]) =>
         vals.length > 0 ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : null;
 
-      const baseRhr = mean(baselinePool.map((d) => d.heartRate?.restingBpm).filter((v): v is number => v != null));
-      const baseHrv = mean(baselinePool.map((d) => d.hrvRmssdMs).filter((v): v is number => v != null));
-      const baseTempF = mean(baselinePool.map((d) => d.skinTemperature?.latestF).filter((v): v is number => v != null));
+      // Prefer sleep-only HRV, sleep lowest HR, and sleep nightly median temp
+      const baseRhr = mean(priorDays.map((d) => d.sleep?.lowestHrBpm ?? d.heartRate?.restingBpm).filter((v): v is number => v != null));
+      const baseHrv = mean(priorDays.map((d) => d.sleep?.avgHrvMs ?? d.hrvRmssdMs).filter((v): v is number => v != null));
+      const baseTempF = mean(priorDays.map((d) => d.skinTemperature?.nightlyMedianF).filter((v): v is number => v != null));
 
-      const todayRhr = summary.heartRate?.resting ?? null;
-      const todayHrv = summary.hrvRmssd ?? null;
-      const todayTempF = summary.latestTemp ? Number(summary.latestTemp.maxF.toFixed(1)) : null;
+      const todayRhr = summary.sleep?.lowestHrBpm ?? summary.heartRate?.resting ?? null;
+      const todayHrv = summary.sleep?.avgHrvMs ?? summary.hrvRmssd ?? null;
+      const todayTempF = summary.nightlyMedianTempF;
       const priorDay = priorDays.length > 0 ? priorDays[priorDays.length - 1] : null;
 
-      // Transparent heuristic score (0-100) starting from 80 baseline
-      let score = 80;
-      const factors: Record<string, unknown> = {};
+      // Use unified decoder readiness score while calibrating (<7 prior nights); blend baseline deltas once >=7 nights
+      let score = summary.readiness.score;
+      const factors: Record<string, unknown> = {
+        unifiedDecoderScore: summary.readiness.score,
+        unifiedFactors: summary.readiness.factors,
+      };
 
-      if (todayHrv !== null && baseHrv !== null) {
-        const deltaPct = Number((((todayHrv - baseHrv) / Math.max(1, baseHrv)) * 100).toFixed(1));
-        const pts = Math.max(-18, Math.min(12, Math.round(deltaPct * 0.6)));
-        score += pts;
-        factors.hrv = { currentMs: todayHrv, baselineMs: baseHrv, deltaPct, scoreImpact: pts };
+      if (!isCalibrating) {
+        score = 80;
+        if (todayHrv !== null && baseHrv !== null) {
+          const deltaPct = Number((((todayHrv - baseHrv) / Math.max(1, baseHrv)) * 100).toFixed(1));
+          const pts = Math.max(-15, Math.min(12, Math.round(deltaPct * 0.5)));
+          score += pts;
+          factors.hrv = { currentMs: todayHrv, baselineMs: baseHrv, deltaPct, scoreImpact: pts };
+        }
+        if (todayRhr !== null && baseRhr !== null) {
+          const deltaBpm = Number((todayRhr - baseRhr).toFixed(1));
+          const pts = Math.max(-12, Math.min(10, Math.round(-deltaBpm * 2)));
+          score += pts;
+          factors.restingHeartRate = { currentBpm: todayRhr, baselineBpm: baseRhr, deltaBpm, scoreImpact: pts };
+        }
+        if (todayTempF !== null && baseTempF !== null) {
+          const deltaF = Number((todayTempF - baseTempF).toFixed(2));
+          // Cap temperature impact at ±5 points
+          const pts = Math.max(-5, Math.min(5, Math.abs(deltaF) >= 1.2 ? -5 : (Math.abs(deltaF) >= 0.7 ? -3 : 2)));
+          score += pts;
+          factors.skinTemperature = { currentNightlyMedianF: todayTempF, baselineNightlyMedianF: baseTempF, deltaF, scoreImpact: pts };
+        }
+        if (priorDay) {
+          const strainPenalty = priorDay.activeKcal > 800 ? -6 : (priorDay.activeKcal > 500 ? -3 : 0);
+          score += strainPenalty;
+          factors.priorDayStrain = {
+            date: priorDay.date,
+            activeKcal: priorDay.activeKcal,
+            vigorousMinutes: priorDay.vigorousMinutes,
+            peakMet: priorDay.peakMet,
+            scoreImpact: strainPenalty,
+          };
+        }
+        score = Math.max(20, Math.min(100, score));
       } else {
-        factors.hrv = { currentMs: todayHrv, baselineMs: baseHrv, note: 'Building baseline' };
+        factors.hrv = { currentMs: todayHrv, priorBaselineMs: baseHrv, note: `Calibrating (${priorDays.length}/7 prior days)` };
+        factors.restingHeartRate = { currentBpm: todayRhr, priorBaselineBpm: baseRhr };
+        factors.skinTemperature = { currentNightlyMedianF: todayTempF, priorBaselineNightlyMedianF: baseTempF };
       }
 
-      if (todayRhr !== null && baseRhr !== null) {
-        const deltaBpm = Number((todayRhr - baseRhr).toFixed(1));
-        const pts = Math.max(-15, Math.min(10, Math.round(-deltaBpm * 2)));
-        score += pts;
-        factors.restingHeartRate = { currentBpm: todayRhr, baselineBpm: baseRhr, deltaBpm, scoreImpact: pts };
-      } else {
-        factors.restingHeartRate = { currentBpm: todayRhr, baselineBpm: baseRhr };
-      }
-
-      if (todayTempF !== null && baseTempF !== null) {
-        const deltaF = Number((todayTempF - baseTempF).toFixed(2));
-        const pts = Math.abs(deltaF) >= 1.5 ? -12 : (Math.abs(deltaF) >= 0.8 ? -5 : 2);
-        score += pts;
-        factors.skinTemperature = { currentF: todayTempF, baselineF: baseTempF, deltaF, scoreImpact: pts };
-      } else {
-        factors.skinTemperature = { currentF: todayTempF, baselineF: baseTempF };
-      }
-
-      if (priorDay) {
-        const strainPenalty = priorDay.activeKcal > 900 ? -8 : (priorDay.activeKcal > 600 ? -4 : 0);
-        score += strainPenalty;
-        factors.priorDayStrain = {
-          date: priorDay.date,
-          activeKcal: priorDay.activeKcal,
-          vigorousMinutes: priorDay.vigorousMinutes,
-          peakMet: priorDay.peakMet,
-          scoreImpact: strainPenalty,
-        };
-      }
-
-      score = Math.max(20, Math.min(100, score));
-      const status = score >= 82 ? 'Optimal' : (score >= 68 ? 'Good' : 'Pay Attention');
+      const status = isCalibrating
+        ? 'Calibrating'
+        : (score >= 82 ? 'Optimal' : (score >= 68 ? 'Good' : 'Pay Attention'));
 
       return {
         date,
         readinessScore: score,
         status,
-        baselineDaysAvailable: baselinePool.length,
+        isCalibrating,
+        baselineDaysAvailable: priorDays.length,
+        daysUntilCalibrated: Math.max(0, 7 - priorDays.length),
         ringBatteryLevel: ring.batteryLevel,
         factors,
-        sleep: summary.sleep,
+        sleep: summary.sleep
+          ? {
+              score: summary.sleep.score,
+              durationMin: summary.sleep.durationMin,
+              efficiencyPct: summary.sleep.efficiencyPct,
+              lowestHrBpm: summary.sleep.lowestHrBpm,
+              avgHrvMs: summary.sleep.avgHrvMs,
+            }
+          : null,
       };
     }
 
     case 'get_daytime_stress_and_zones': {
       const bucketMinutes = Math.max(5, Math.min(60, Number(args.bucket_minutes ?? 15)));
-      const { summary } = await loadDaySummary(env, date);
-      const series = summary.heartRate?.series || [];
-      const restingBpm = summary.heartRate?.resting ?? 62;
-      const observedPeak = summary.heartRate?.max ?? 160;
-      const maxHr = typeof args.max_hr === 'number' && args.max_hr >= 140 ? args.max_hr : Math.max(188, observedPeak);
+      const { summary } = await loadDaySummary(env, date, '0x59', tzOffsetMin);
+      const allSeries = summary.heartRate?.series || [];
+      const sleepStart = summary.sleep?.bedtimeMs ?? null;
+      const sleepEnd = summary.sleep?.wakeTimeMs ?? null;
 
+      // Exclude overnight sleep window from daytime stress analysis!
+      const daytimeSeries = allSeries.filter((pt) => {
+        if (sleepStart !== null && sleepEnd !== null && pt.ts >= sleepStart && pt.ts <= sleepEnd) return false;
+        return true;
+      });
+
+      const restingBpm = summary.sleep?.lowestHrBpm ?? summary.heartRate?.resting ?? 52;
+      const maxHr = typeof args.max_hr === 'number' && args.max_hr >= 140 ? args.max_hr : 186;
+      const hrr = Math.max(60, maxHr - restingBpm);
+
+      // Heart-Rate Reserve (Karvonen) zones using time-weighted 1-minute median BPM
       const zoneBounds = [
-        { zone: 'Z1 Recovery', minPct: 0, maxPct: 0.60, minBpm: 0, maxBpm: Math.round(maxHr * 0.60), readings: 0 },
-        { zone: 'Z2 Aerobic', minPct: 0.60, maxPct: 0.70, minBpm: Math.round(maxHr * 0.60), maxBpm: Math.round(maxHr * 0.70), readings: 0 },
-        { zone: 'Z3 Tempo', minPct: 0.70, maxPct: 0.80, minBpm: Math.round(maxHr * 0.70), maxBpm: Math.round(maxHr * 0.80), readings: 0 },
-        { zone: 'Z4 Threshold', minPct: 0.80, maxPct: 0.90, minBpm: Math.round(maxHr * 0.80), maxBpm: Math.round(maxHr * 0.90), readings: 0 },
-        { zone: 'Z5 VO2 Max', minPct: 0.90, maxPct: 1.50, minBpm: Math.round(maxHr * 0.90), maxBpm: 250, readings: 0 },
+        { zone: 'Z1 Recovery', minBpm: 0, maxBpm: Math.round(restingBpm + hrr * 0.50), minutes: 0 },
+        { zone: 'Z2 Aerobic', minBpm: Math.round(restingBpm + hrr * 0.50), maxBpm: Math.round(restingBpm + hrr * 0.60), minutes: 0 },
+        { zone: 'Z3 Tempo', minBpm: Math.round(restingBpm + hrr * 0.60), maxBpm: Math.round(restingBpm + hrr * 0.70), minutes: 0 },
+        { zone: 'Z4 Threshold', minBpm: Math.round(restingBpm + hrr * 0.70), maxBpm: Math.round(restingBpm + hrr * 0.85), minutes: 0 },
+        { zone: 'Z5 VO2 Max', minBpm: Math.round(restingBpm + hrr * 0.85), maxBpm: 250, minutes: 0 },
       ];
 
-      for (const pt of series) {
-        const z = zoneBounds.find((zb) => pt.bpm >= zb.minBpm && pt.bpm < zb.maxBpm) || zoneBounds[zoneBounds.length - 1];
-        z.readings += 1;
+      const awakeMinMap = new Map<number, number[]>();
+      for (const pt of daytimeSeries) {
+        const mk = Math.floor(pt.ts / 60000);
+        const arr = awakeMinMap.get(mk) || [];
+        arr.push(pt.bpm);
+        awakeMinMap.set(mk, arr);
+      }
+      for (const bpms of awakeMinMap.values()) {
+        const s = bpms.sort((a, b) => a - b);
+        const med = s[Math.floor(s.length / 2)];
+        const z = zoneBounds.find((zb) => med >= zb.minBpm && med < zb.maxBpm) || zoneBounds[zoneBounds.length - 1];
+        z.minutes += 1;
       }
 
-      // Build autonomic state timeline in bucket_minutes windows
+      // Build daytime-only autonomic state timeline in bucket_minutes windows
       const bucketMs = bucketMinutes * 60000;
-      const hrMap = new Map<number, typeof series>();
-      for (const pt of series) {
+      const hrMap = new Map<number, typeof daytimeSeries>();
+      for (const pt of daytimeSeries) {
         const key = Math.floor(pt.ts / bucketMs) * bucketMs;
         const arr = hrMap.get(key) || [];
         arr.push(pt);
@@ -1149,11 +1208,11 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
           const aboveRest = avgBpm - restingBpm;
 
           let state: keyof typeof stateCounts;
-          if (aboveRest <= 5 && peakMet < 2.0) {
+          if (aboveRest <= 8 && peakMet < 2.0) {
             state = 'Restorative';
-          } else if (aboveRest <= 14 && peakMet < 2.8) {
+          } else if (aboveRest <= 18 && peakMet < 2.8) {
             state = 'Relaxed';
-          } else if (peakMet >= 3.0 || aboveRest <= 26) {
+          } else if (peakMet >= 3.0 || aboveRest <= 30) {
             state = 'Engaged';
           } else {
             state = 'Stressed';
@@ -1170,17 +1229,21 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
           };
         });
 
-      const totalReadings = Math.max(1, series.length);
+      const totalAwakeMinutes = Math.max(1, awakeMinMap.size);
       return {
         date,
+        sleepExcluded: sleepStart !== null && sleepEnd !== null
+          ? { start: formatLocalTime(sleepStart, tzOffsetMin), end: formatLocalTime(sleepEnd, tzOffsetMin) }
+          : null,
         restingBpm,
-        maxHrAssumed: maxHr,
+        maxHrFixed: maxHr,
+        zoneMethod: 'Heart-Rate Reserve (Karvonen, 1-min median awake HR)',
         hrvRmssdMs: summary.hrvRmssd,
         cardioZones: zoneBounds.map((z) => ({
           zone: z.zone,
           bpmRange: `${z.minBpm}-${z.maxBpm}`,
-          readings: z.readings,
-          sharePct: Number(((z.readings / totalReadings) * 100).toFixed(1)),
+          minutes: z.minutes,
+          sharePct: Number(((z.minutes / totalAwakeMinutes) * 100).toFixed(1)),
         })),
         autonomicSummaryMinutes: {
           restorative: stateCounts.Restorative * bucketMinutes,
