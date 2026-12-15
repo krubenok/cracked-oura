@@ -1,4 +1,4 @@
-import { decodeDaySummary, type RawEventRow, type UserProfile } from './decoder';
+import { decodeDaySummary, getActivityMeta, type ActivityRow, type RawEventRow, type UserProfile } from './decoder';
 import { handleMcpRequest } from './mcp';
 import {
   checkApiReadAuth,
@@ -45,7 +45,7 @@ function jsonResponse(data: unknown, status = 200): Response {
       'Cache-Control': 'no-cache',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     },
   });
 }
@@ -97,7 +97,7 @@ export default {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         },
       });
     }
@@ -146,7 +146,7 @@ export default {
         const prevDay = prevDateKey(selectedDate);
         const ringId = url.searchParams.get('ringId') || '0x59';
 
-        const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes] = await Promise.all([
+        const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes, activitiesRes] = await Promise.all([
           env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
             .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
           env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
@@ -175,6 +175,10 @@ export default {
               notes: string | null;
               source: string;
             }>(),
+          env.DB.prepare('SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC')
+            .bind(ringId, selectedDate)
+            .all<ActivityRow>()
+            .catch(() => ({ results: [] as ActivityRow[] })),
         ]);
 
         const profile = normalizeProfile(profileRow);
@@ -193,6 +197,7 @@ export default {
             ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null,
             prevEveningRows: prevEveningRes.results || [],
             tzOffsetMin: tzOffset,
+            activities: activitiesRes.results || [],
           }
         );
 
@@ -350,6 +355,138 @@ export default {
           totalEvents: meta?.total || 0,
           maxRingTs: meta?.max_ts || 0,
         });
+      }
+
+      // GET /api/activities?date=YYYY-MM-DD (list stored activities)
+      if (req.method === 'GET' && url.pathname === '/api/activities') {
+        if (!(await checkApiReadAuth(req, env))) {
+          return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+        }
+        const ringId = url.searchParams.get('ringId') || '0x59';
+        const date = url.searchParams.get('date');
+        const rows = date
+          ? await env.DB.prepare(
+              'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
+            ).bind(ringId, date).all<ActivityRow>()
+          : await env.DB.prepare(
+              'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? ORDER BY start_ms DESC LIMIT 100'
+            ).bind(ringId).all<ActivityRow>();
+        return jsonResponse({ ok: true, activities: rows.results || [] });
+      }
+
+      // POST /api/activities (create confirmed or dismissed activity)
+      if (req.method === 'POST' && url.pathname === '/api/activities') {
+        if (!(await checkApiReadAuth(req, env))) {
+          return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+        }
+        const body = (await req.json()) as {
+          ringId?: string;
+          dayKey?: string;
+          startMs?: number;
+          endMs?: number;
+          activityType?: string;
+          title?: string;
+          intensity?: string;
+          status?: string;
+          notes?: string | null;
+          source?: string;
+          tzOffsetMin?: number;
+        };
+        const ringId = body.ringId || '0x59';
+        const startMs = Math.round(Number(body.startMs));
+        const endMs = Math.round(Number(body.endMs));
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+          return jsonResponse({ ok: false, error: 'Valid startMs and endMs (endMs > startMs) are required' }, 400);
+        }
+        const tzOffset = typeof body.tzOffsetMin === 'number' ? body.tzOffsetMin : 480;
+        const dayKey = body.dayKey || utcOrOffsetDate(tzOffset, startMs);
+        const meta = getActivityMeta(body.activityType || 'other');
+        const title = (body.title || meta.label).trim().slice(0, 80) || meta.label;
+        const intensity = ['easy', 'moderate', 'hard', 'all_out'].includes(body.intensity || '')
+          ? (body.intensity as string)
+          : 'moderate';
+        const status = body.status === 'dismissed' ? 'dismissed' : 'confirmed';
+        const notes = body.notes ? String(body.notes).trim().slice(0, 500) : null;
+        const source = body.source || 'web';
+        const now = Date.now();
+
+        const res = await env.DB.prepare(
+          `INSERT INTO activities (ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(ringId, dayKey, startMs, endMs, meta.type, title, intensity, status, notes, source, now, now)
+          .run();
+
+        const id = Number(res.meta?.last_row_id || 0);
+        return jsonResponse({
+          ok: true,
+          activity: { id, ringId, dayKey, startMs, endMs, activityType: meta.type, title, intensity, status, notes, source },
+        }, 201);
+      }
+
+      // PUT /api/activities/:id (update activity)
+      if (req.method === 'PUT' && url.pathname.startsWith('/api/activities/')) {
+        if (!(await checkApiReadAuth(req, env))) {
+          return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+        }
+        const id = Number(url.pathname.slice('/api/activities/'.length));
+        if (!Number.isFinite(id) || id <= 0) {
+          return jsonResponse({ ok: false, error: 'Invalid activity id' }, 400);
+        }
+        const existing = await env.DB.prepare('SELECT * FROM activities WHERE id = ?').bind(id).first<ActivityRow>();
+        if (!existing) {
+          return jsonResponse({ ok: false, error: 'Activity not found' }, 404);
+        }
+        const body = (await req.json()) as {
+          dayKey?: string;
+          startMs?: number;
+          endMs?: number;
+          activityType?: string;
+          title?: string;
+          intensity?: string;
+          status?: string;
+          notes?: string | null;
+        };
+        const startMs = body.startMs != null ? Math.round(Number(body.startMs)) : existing.start_ms;
+        const endMs = body.endMs != null ? Math.round(Number(body.endMs)) : existing.end_ms;
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+          return jsonResponse({ ok: false, error: 'endMs must be greater than startMs' }, 400);
+        }
+        const meta = getActivityMeta(body.activityType ?? existing.activity_type);
+        const title = body.title != null ? (String(body.title).trim().slice(0, 80) || meta.label) : existing.title;
+        const intensity = body.intensity && ['easy', 'moderate', 'hard', 'all_out'].includes(body.intensity)
+          ? body.intensity
+          : existing.intensity;
+        const status = body.status === 'dismissed' ? 'dismissed' : (body.status === 'confirmed' ? 'confirmed' : existing.status);
+        const notes = body.notes !== undefined ? (body.notes ? String(body.notes).trim().slice(0, 500) : null) : existing.notes;
+        const dayKey = body.dayKey || existing.day_key;
+        const now = Date.now();
+
+        await env.DB.prepare(
+          `UPDATE activities
+           SET day_key = ?, start_ms = ?, end_ms = ?, activity_type = ?, title = ?, intensity = ?, status = ?, notes = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(dayKey, startMs, endMs, meta.type, title, intensity, status, notes, now, id)
+          .run();
+
+        return jsonResponse({
+          ok: true,
+          activity: { id, dayKey, startMs, endMs, activityType: meta.type, title, intensity, status, notes, source: existing.source },
+        });
+      }
+
+      // DELETE /api/activities/:id
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/activities/')) {
+        if (!(await checkApiReadAuth(req, env))) {
+          return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+        }
+        const id = Number(url.pathname.slice('/api/activities/'.length));
+        if (!Number.isFinite(id) || id <= 0) {
+          return jsonResponse({ ok: false, error: 'Invalid activity id' }, 400);
+        }
+        await env.DB.prepare('DELETE FROM activities WHERE id = ?').bind(id).run();
+        return jsonResponse({ ok: true, deletedId: id });
       }
 
       // POST /api/profile

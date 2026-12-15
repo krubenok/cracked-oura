@@ -101,9 +101,136 @@ public struct DayStrainBreakdown: Codable, Equatable, Sendable {
     public let vigorousLoad: Double
     public let cardioLoad: Double
     public let peakMetLoad: Double
+    public let workoutLoad: Double?
+    public let ambientLoad: Double?
+    public let workoutStrainScore: Double?
+    public let ambientStrainScore: Double?
+    public let workoutKcal: Int?
+    public let ambientKcal: Int?
+    public let workoutMinutes: Double?
     public let maxHrEst: Int
     public let hrZoneMinutes: HRZoneMinutes
     public let effortBouts: [EffortBout]
+}
+
+public struct ConfirmedActivity: Codable, Equatable, Identifiable, Sendable {
+    public let id: Int
+    public let dayKey: String
+    public let startMs: Double
+    public let endMs: Double
+    public let durationMin: Double
+    public let activityType: String
+    public let title: String
+    public let category: String
+    public let intensity: String
+    public let strainScore: Double
+    public let rawLoad: Double
+    public let activeKcal: Int
+    public let avgMet: Double
+    public let peakMet: Double
+    public let estSteps: Int
+    public let highIntensitySec: Int
+    public let avgHrBpm: Int?
+    public let maxHrBpm: Int?
+    public let hrZoneMinutes: HRZoneMinutes?
+    public let notes: String?
+    public let source: String?
+
+    public var startDate: Date { Date(timeIntervalSince1970: startMs / 1000.0) }
+    public var endDate: Date { Date(timeIntervalSince1970: endMs / 1000.0) }
+}
+
+public struct DetectedActivityCandidate: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { candidateKey }
+    public let candidateKey: String
+    public let startMs: Double
+    public let endMs: Double
+    public let durationMin: Double
+    public let suggestedType: String
+    public let suggestedTitle: String
+    public let confidence: String
+    public let strainScore: Double
+    public let estKcal: Int
+    public let avgMet: Double
+    public let peakMet: Double
+    public let estSteps: Int
+    public let highIntensitySec: Int
+    public let avgHrBpm: Int?
+    public let maxHrBpm: Int?
+    public let hrZoneMinutes: HRZoneMinutes?
+
+    public var startDate: Date { Date(timeIntervalSince1970: startMs / 1000.0) }
+    public var endDate: Date { Date(timeIntervalSince1970: endMs / 1000.0) }
+}
+
+public struct ActivityUpsertRequest: Codable, Equatable, Sendable {
+    public let dayKey: String
+    public let startMs: Double
+    public let endMs: Double
+    public let activityType: String
+    public let title: String
+    public let intensity: String
+    public let status: String
+    public let notes: String?
+    public let source: String
+    public let tzOffsetMin: Int
+
+    public init(
+        dayKey: String,
+        startMs: Double,
+        endMs: Double,
+        activityType: String,
+        title: String,
+        intensity: String = "moderate",
+        status: String = "confirmed",
+        notes: String? = nil,
+        source: String = "ios",
+        tzOffsetMin: Int = -TimeZone.current.secondsFromGMT() / 60
+    ) {
+        self.dayKey = dayKey
+        self.startMs = startMs
+        self.endMs = endMs
+        self.activityType = activityType
+        self.title = title
+        self.intensity = intensity
+        self.status = status
+        self.notes = notes
+        self.source = source
+        self.tzOffsetMin = tzOffsetMin
+    }
+}
+
+public struct ActivityTypeOption: Identifiable, Equatable, Sendable {
+    public var id: String { type }
+    public let type: String
+    public let label: String
+    public let emoji: String
+    public let sfSymbol: String
+
+    public static let all: [ActivityTypeOption] = [
+        .init(type: "strength_training", label: "Strength", emoji: "🏋️", sfSymbol: "dumbbell.fill"),
+        .init(type: "crossfit",          label: "CrossFit", emoji: "🔥", sfSymbol: "flame.fill"),
+        .init(type: "hiit",              label: "HIIT",     emoji: "⚡", sfSymbol: "bolt.fill"),
+        .init(type: "running",           label: "Running",  emoji: "🏃", sfSymbol: "figure.run"),
+        .init(type: "cycling",           label: "Cycling",  emoji: "🚴", sfSymbol: "figure.outdoor.cycle"),
+        .init(type: "rowing",            label: "Rowing",   emoji: "🚣", sfSymbol: "figure.rower"),
+        .init(type: "surfing",           label: "Surfing",  emoji: "🏄", sfSymbol: "figure.surfing"),
+        .init(type: "swimming",          label: "Swimming", emoji: "🏊", sfSymbol: "figure.pool.swim"),
+        .init(type: "walking",           label: "Walking",  emoji: "🚶", sfSymbol: "figure.walk"),
+        .init(type: "hiking",            label: "Hiking",   emoji: "🥾", sfSymbol: "figure.hiking"),
+        .init(type: "yoga",              label: "Yoga",     emoji: "🧘", sfSymbol: "figure.yoga"),
+        .init(type: "pilates",           label: "Pilates",  emoji: "🤸", sfSymbol: "figure.pilates"),
+        .init(type: "climbing",          label: "Climbing", emoji: "🧗", sfSymbol: "figure.climbing"),
+        .init(type: "boxing",            label: "Boxing",   emoji: "🥊", sfSymbol: "figure.boxing"),
+        .init(type: "sports",            label: "Sports",   emoji: "🎾", sfSymbol: "figure.tennis"),
+        .init(type: "skiing",            label: "Skiing",   emoji: "⛷️", sfSymbol: "figure.skiing.downhill"),
+        .init(type: "sauna",             label: "Sauna",    emoji: "🧖", sfSymbol: "humidity.fill"),
+        .init(type: "other",             label: "Workout",  emoji: "💪", sfSymbol: "figure.strengthtraining.traditional"),
+    ]
+
+    public static func forType(_ type: String) -> ActivityTypeOption {
+        all.first { $0.type == type } ?? all.last!
+    }
 }
 
 public struct DayStrainSummary: Codable, Equatable, Sendable {
@@ -135,6 +262,8 @@ public struct DaySummary: Codable, Equatable, Sendable {
     public let maxRingTs: Int
     public let dayStrain: DayStrainSummary?
     public let readiness: ReadinessSummary?
+    public let activities: [ConfirmedActivity]?
+    public let detectedActivities: [DetectedActivityCandidate]?
     public let heartRate: HeartRateSummary?
     public let hrvRmssd: Int?
     public let spo2Avg: Double?
@@ -161,6 +290,8 @@ public struct DaySummary: Codable, Equatable, Sendable {
         maxRingTs: 0,
         dayStrain: nil,
         readiness: nil,
+        activities: [],
+        detectedActivities: [],
         heartRate: nil,
         hrvRmssd: nil,
         spo2Avg: nil,

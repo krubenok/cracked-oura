@@ -14,6 +14,123 @@ export interface UserProfile {
   heightCm: number;
 }
 
+export type ActivityIntensity = 'easy' | 'moderate' | 'hard' | 'all_out';
+
+export interface ActivityRow {
+  id: number;
+  ring_id?: string;
+  day_key: string;
+  start_ms: number;
+  end_ms: number;
+  activity_type: string;
+  title: string;
+  intensity: string;
+  status: string;
+  notes: string | null;
+  source: string;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface ActivityTypeMeta {
+  type: string;
+  label: string;
+  category: 'strength' | 'cardio' | 'hiit' | 'water' | 'recovery' | 'other';
+  defaultMet: number;
+  strainMultiplier: number;
+  /** True for sports where finger/wrist accelerometers systematically undercount effort */
+  undercountedByRing: boolean;
+}
+
+export const ACTIVITY_CATALOG: Record<string, ActivityTypeMeta> = {
+  strength_training: { type: 'strength_training', label: 'Strength Training', category: 'strength', defaultMet: 4.8, strainMultiplier: 1.25, undercountedByRing: true },
+  crossfit:          { type: 'crossfit',          label: 'CrossFit',          category: 'hiit',     defaultMet: 7.8, strainMultiplier: 1.30, undercountedByRing: true },
+  hiit:              { type: 'hiit',              label: 'HIIT / Intervals',  category: 'hiit',     defaultMet: 7.5, strainMultiplier: 1.25, undercountedByRing: true },
+  running:           { type: 'running',           label: 'Running',           category: 'cardio',   defaultMet: 8.5, strainMultiplier: 1.12, undercountedByRing: false },
+  cycling:           { type: 'cycling',           label: 'Cycling',           category: 'cardio',   defaultMet: 7.0, strainMultiplier: 1.25, undercountedByRing: true },
+  rowing:            { type: 'rowing',            label: 'Rowing',            category: 'cardio',   defaultMet: 7.5, strainMultiplier: 1.22, undercountedByRing: true },
+  surfing:           { type: 'surfing',           label: 'Surfing',           category: 'water',    defaultMet: 5.5, strainMultiplier: 1.25, undercountedByRing: true },
+  swimming:          { type: 'swimming',          label: 'Swimming',          category: 'water',    defaultMet: 7.0, strainMultiplier: 1.25, undercountedByRing: true },
+  walking:           { type: 'walking',           label: 'Walking',           category: 'cardio',   defaultMet: 3.5, strainMultiplier: 1.00, undercountedByRing: false },
+  hiking:            { type: 'hiking',            label: 'Hiking',            category: 'cardio',   defaultMet: 5.5, strainMultiplier: 1.12, undercountedByRing: false },
+  yoga:              { type: 'yoga',              label: 'Yoga / Mobility',   category: 'recovery', defaultMet: 2.8, strainMultiplier: 0.95, undercountedByRing: true },
+  pilates:           { type: 'pilates',           label: 'Pilates',           category: 'strength', defaultMet: 3.6, strainMultiplier: 1.08, undercountedByRing: true },
+  climbing:          { type: 'climbing',          label: 'Climbing',          category: 'strength', defaultMet: 6.2, strainMultiplier: 1.25, undercountedByRing: true },
+  boxing:            { type: 'boxing',            label: 'Boxing / MMA',      category: 'hiit',     defaultMet: 7.8, strainMultiplier: 1.22, undercountedByRing: true },
+  sports:            { type: 'sports',            label: 'Sports',            category: 'cardio',   defaultMet: 6.5, strainMultiplier: 1.15, undercountedByRing: false },
+  skiing:            { type: 'skiing',            label: 'Skiing / Board',    category: 'cardio',   defaultMet: 6.0, strainMultiplier: 1.15, undercountedByRing: true },
+  sauna:             { type: 'sauna',             label: 'Sauna',             category: 'recovery', defaultMet: 1.8, strainMultiplier: 0.85, undercountedByRing: true },
+  other:             { type: 'other',             label: 'Workout',           category: 'other',    defaultMet: 5.0, strainMultiplier: 1.12, undercountedByRing: true },
+};
+
+export function getActivityMeta(type: string): ActivityTypeMeta {
+  const key = (type || 'other').toLowerCase().trim();
+  return ACTIVITY_CATALOG[key] || ACTIVITY_CATALOG.other;
+}
+
+const INTENSITY_MULTIPLIERS: Record<string, number> = {
+  easy: 0.8,
+  moderate: 1.0,
+  hard: 1.2,
+  all_out: 1.35,
+};
+
+export interface HRZones {
+  z1: number;
+  z2: number;
+  z3: number;
+  z4: number;
+  z5: number;
+}
+
+export interface ConfirmedActivitySummary {
+  id: number;
+  dayKey: string;
+  startMs: number;
+  endMs: number;
+  durationMin: number;
+  activityType: string;
+  title: string;
+  category: string;
+  intensity: string;
+  strainScore: number;
+  rawLoad: number;
+  activeKcal: number;
+  avgMet: number;
+  peakMet: number;
+  estSteps: number;
+  highIntensitySec: number;
+  avgHrBpm: number | null;
+  maxHrBpm: number | null;
+  hrZoneMinutes: HRZones;
+  notes: string | null;
+  source: string;
+}
+
+export interface DetectedActivityCandidate {
+  candidateKey: string;
+  startMs: number;
+  endMs: number;
+  durationMin: number;
+  suggestedType: string;
+  suggestedTitle: string;
+  confidence: 'high' | 'medium';
+  strainScore: number;
+  estKcal: number;
+  avgMet: number;
+  peakMet: number;
+  estSteps: number;
+  highIntensitySec: number;
+  avgHrBpm: number | null;
+  maxHrBpm: number | null;
+  hrZoneMinutes: HRZones;
+}
+
+function strainFromLoad(rawLoad: number): number {
+  if (rawLoad <= 0) return 0.0;
+  return Number(Math.min(21.0, Math.max(0.0, 21.0 * (Math.log1p(rawLoad / 45) / Math.log1p(45)))).toFixed(1));
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.trim();
   const len = Math.floor(clean.length / 2);
@@ -49,6 +166,7 @@ export function decodeDaySummary(
     ringBootMs?: number | null;
     prevEveningRows?: RawEventRow[];
     tzOffsetMin?: number;
+    activities?: ActivityRow[];
   }
 ) {
   const tagCounts: Record<string, number> = {};
@@ -788,41 +906,182 @@ export function decodeDaySummary(
   const estDistanceMiles = Number(((totalSteps * heightM * 0.43) / 1609.344).toFixed(2));
 
   // WHOOP-style logarithmic Day Strain (0.0 – 21.0) using awake-only HRR (Karvonen) zones with fixed maxHr = 186
-  const vigorousMin = highIntensitySeconds / 60;
-  let cardioLoad = 0;
-  const hrZoneMinutes = { z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 };
+  // Separates confirmed tagged workouts ("Workout Strain") from everyday non-workout life ("Ambient Strain")
   const maxHrEst = 186;
   const zoneRhr = cleanRestingHr ?? 52;
   const hrr = Math.max(60, maxHrEst - zoneRhr);
+
+  const rawActivityRows = (options?.activities || []).slice().sort((a, b) => a.start_ms - b.start_ms);
+  const confirmedRows = rawActivityRows.filter((a) => (a.status || 'confirmed') === 'confirmed');
+  const dismissedRows = rawActivityRows.filter((a) => a.status === 'dismissed');
+
+  const isInConfirmedActivity = (ts: number): boolean =>
+    confirmedRows.some((a) => ts >= a.start_ms && ts <= a.end_ms);
+
+  // Build 1-minute median HR buckets (awake only)
+  const awakeMinuteHr = new Map<number, number>();
   if (cleanHrSeries.length > 0) {
     const minuteBuckets = new Map<number, number[]>();
     for (const pt of cleanHrSeries) {
-      // Match get_daytime_stress_and_zones: exclude sleep from awake cardio HR zones
       if (isInAnySleep(pt.ts)) continue;
       const minKey = Math.floor(pt.ts / 60000);
       const arr = minuteBuckets.get(minKey) || [];
       arr.push(pt.bpm);
       minuteBuckets.set(minKey, arr);
     }
-    for (const bpms of minuteBuckets.values()) {
+    for (const [minKey, bpms] of minuteBuckets.entries()) {
       const sorted = bpms.sort((a, b) => a - b);
-      const bpm = sorted[Math.floor(sorted.length / 2)];
-      const hrrPct = (bpm - zoneRhr) / hrr;
-      if (hrrPct >= 0.85) { cardioLoad += 8.0; hrZoneMinutes.z5 += 1; }
-      else if (hrrPct >= 0.70) { cardioLoad += 5.0; hrZoneMinutes.z4 += 1; }
-      else if (hrrPct >= 0.60) { cardioLoad += 2.5; hrZoneMinutes.z3 += 1; }
-      else if (hrrPct >= 0.50) { cardioLoad += 1.0; hrZoneMinutes.z2 += 1; }
-      else { hrZoneMinutes.z1 += 1; }
+      awakeMinuteHr.set(minKey, sorted[Math.floor(sorted.length / 2)]);
     }
   }
-  const activeKcalLoad = Number((activeKcal * 0.65).toFixed(1));
-  const vigorousLoad = Number((vigorousMin * 10.0).toFixed(1));
-  const cardioLoadWeighted = Number((cardioLoad * 3.0).toFixed(1));
+
+  const computeHrWindowStats = (startMs: number, endMs: number) => {
+    const zones: HRZones = { z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 };
+    let cardio = 0;
+    const bpms: number[] = [];
+    for (const [minKey, bpm] of awakeMinuteHr.entries()) {
+      const ts = minKey * 60000;
+      if (ts < startMs - 30000 || ts > endMs + 30000) continue;
+      bpms.push(bpm);
+      const hrrPct = (bpm - zoneRhr) / hrr;
+      if (hrrPct >= 0.85) { cardio += 8.0; zones.z5 += 1; }
+      else if (hrrPct >= 0.70) { cardio += 5.0; zones.z4 += 1; }
+      else if (hrrPct >= 0.60) { cardio += 2.5; zones.z3 += 1; }
+      else if (hrrPct >= 0.50) { cardio += 1.0; zones.z2 += 1; }
+      else { zones.z1 += 1; }
+    }
+    const avgHrBpm = bpms.length > 0 ? Math.round(bpms.reduce((a, b) => a + b, 0) / bpms.length) : null;
+    const maxHrBpm = bpms.length > 0 ? Math.max(...bpms) : null;
+    return { zones, cardio, avgHrBpm, maxHrBpm };
+  };
+
+  // Evaluate each confirmed tagged activity separately
+  const confirmedActivities: ConfirmedActivitySummary[] = [];
+  let workoutLoad = 0;
+  let workoutKcal = 0;
+  let workoutMinutes = 0;
+  let workoutCardioLoad = 0;
+  let workoutVigorousLoad = 0;
+  let workoutPeakMetLoad = 0;
+
+  for (const act of confirmedRows) {
+    const meta = getActivityMeta(act.activity_type);
+    const intMult = INTENSITY_MULTIPLIERS[act.intensity] ?? 1.0;
+    const durationMin = Number(Math.max(1, (act.end_ms - act.start_ms) / 60000).toFixed(1));
+    const wins = motionEvents.filter((m) => m.ts >= act.start_ms && m.ts <= act.end_ms);
+    const hrStats = computeHrWindowStats(act.start_ms, act.end_ms);
+
+    const obsKcal = Math.round(
+      wins.reduce((s, m) => s + (m.estMet >= 2.0 ? (((m.estMet - 1.5) * 3.5) / 200) * 0.5 : 0), 0) * profile.weightKg
+    );
+    const obsSteps = wins.reduce((s, m) => s + m.estSteps, 0);
+    const obsHighSec = wins.reduce((s, m) => s + (m.estMet >= 6.0 ? 30 : m.highIntensity), 0);
+    const obsAvgMet = wins.length > 0 ? wins.reduce((s, m) => s + m.estMet, 0) / wins.length : 0;
+    const obsPeakMet = wins.length > 0 ? Math.max(...wins.map((m) => m.estMet)) : 0;
+
+    // For sports where ring accelerometers undercount (strength, cycling, rowing, surfing, HIIT, etc.)
+    // or when the ring was taken off during the session, apply a conservative physiological floor
+    const effectiveMet = meta.defaultMet * intMult;
+    const floorKcal = meta.undercountedByRing || wins.length < Math.max(2, durationMin * 0.5)
+      ? Math.round(((Math.max(0, effectiveMet - 1.5) * 3.5) / 200) * durationMin * profile.weightKg * 0.72)
+      : 0;
+    const actActiveKcal = Math.max(obsKcal, floorKcal);
+    const actAvgMet = Number(Math.max(obsAvgMet, meta.undercountedByRing ? effectiveMet * 0.75 : obsAvgMet || effectiveMet * 0.7).toFixed(1));
+    const actPeakMet = Number(Math.max(obsPeakMet, actAvgMet).toFixed(1));
+
+    const actVigMin = obsHighSec / 60;
+    const baseKcalLoad = actActiveKcal * 0.65;
+    const baseVigLoad = actVigMin * 10.0;
+    const baseCardioLoad = hrStats.cardio * 3.0;
+    const basePeakLoad = Math.max(0, actPeakMet - 3.0) * 6;
+    const actRawLoad = Number(
+      ((baseKcalLoad + baseVigLoad + baseCardioLoad + basePeakLoad) * meta.strainMultiplier * (intMult >= 1 ? 0.85 + 0.15 * intMult : intMult)).toFixed(1)
+    );
+    const actStrain = strainFromLoad(actRawLoad);
+
+    workoutLoad += actRawLoad;
+    workoutKcal += actActiveKcal;
+    workoutMinutes += durationMin;
+    workoutCardioLoad += baseCardioLoad;
+    workoutVigorousLoad += baseVigLoad;
+    workoutPeakMetLoad = Math.max(workoutPeakMetLoad, basePeakLoad);
+
+    confirmedActivities.push({
+      id: act.id,
+      dayKey: act.day_key,
+      startMs: act.start_ms,
+      endMs: act.end_ms,
+      durationMin,
+      activityType: meta.type,
+      title: act.title || meta.label,
+      category: meta.category,
+      intensity: act.intensity || 'moderate',
+      strainScore: actStrain,
+      rawLoad: actRawLoad,
+      activeKcal: actActiveKcal,
+      avgMet: actAvgMet,
+      peakMet: actPeakMet,
+      estSteps: obsSteps,
+      highIntensitySec: obsHighSec,
+      avgHrBpm: hrStats.avgHrBpm,
+      maxHrBpm: hrStats.maxHrBpm,
+      hrZoneMinutes: hrStats.zones,
+      notes: act.notes ?? null,
+      source: act.source || 'ios',
+    });
+  }
+
+  // Compute overall HR zones (for parity with get_daytime_stress_and_zones) AND ambient-only load
+  const hrZoneMinutes: HRZones = { z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 };
+  let totalCardioLoad = 0;
+  let ambientCardioLoad = 0;
+  for (const [minKey, bpm] of awakeMinuteHr.entries()) {
+    const ts = minKey * 60000;
+    const inWorkout = isInConfirmedActivity(ts);
+    const hrrPct = (bpm - zoneRhr) / hrr;
+    let pts = 0;
+    if (hrrPct >= 0.85) { pts = 8.0; hrZoneMinutes.z5 += 1; }
+    else if (hrrPct >= 0.70) { pts = 5.0; hrZoneMinutes.z4 += 1; }
+    else if (hrrPct >= 0.60) { pts = 2.5; hrZoneMinutes.z3 += 1; }
+    else if (hrrPct >= 0.50) { pts = 1.0; hrZoneMinutes.z2 += 1; }
+    else { hrZoneMinutes.z1 += 1; }
+    totalCardioLoad += pts;
+    if (!inWorkout) ambientCardioLoad += pts;
+  }
+
+  // Ambient (non-workout) movement calories & vigorous time
+  let ambientActiveKcalPerKg = 0;
+  let ambientHighSec = 0;
+  let ambientPeakMet = 1.0;
+  for (const m of motionEvents) {
+    if (isInAnySleep(m.ts) || isInConfirmedActivity(m.ts)) continue;
+    if (m.estMet > ambientPeakMet) ambientPeakMet = m.estMet;
+    if (m.estMet >= 6.0) ambientHighSec += 30;
+    if (m.estMet >= 2.0) {
+      ambientActiveKcalPerKg += (((m.estMet - 1.5) * 3.5) / 200) * 0.5;
+    }
+  }
+  const ambientKcal = Math.round(ambientActiveKcalPerKg * profile.weightKg);
+  const ambientVigMin = ambientHighSec / 60;
+  const ambientKcalLoad = Number((ambientKcal * 0.65).toFixed(1));
+  const ambientVigLoad = Number((ambientVigMin * 10.0).toFixed(1));
+  const ambientCardioWeighted = Number((ambientCardioLoad * 3.0).toFixed(1));
+  const ambientPeakLoad = Number((Math.max(0, ambientPeakMet - 3.0) * 6).toFixed(1));
+  const ambientLoad = Number((ambientKcalLoad + ambientVigLoad + ambientCardioWeighted + ambientPeakLoad).toFixed(1));
+
+  // Combine Workout + Ambient into authoritative Day totals
+  const finalActiveKcal = confirmedActivities.length > 0 ? ambientKcal + workoutKcal : activeKcal;
+  const finalTotalKcal = restingKcal + finalActiveKcal;
+  const activeKcalLoad = Number((finalActiveKcal * 0.65).toFixed(1));
+  const vigorousLoad = Number(((highIntensitySeconds / 60) * 10.0).toFixed(1));
+  const cardioLoadWeighted = Number((totalCardioLoad * 3.0).toFixed(1));
   const peakMetLoad = Number((Math.max(0, peakMet - 3.0) * 6).toFixed(1));
-  const rawStrainLoad = Number((activeKcalLoad + vigorousLoad + cardioLoadWeighted + peakMetLoad).toFixed(1));
-  const strainScore = rows.length > 0
-    ? Number(Math.min(21.0, Math.max(0.0, 21.0 * (Math.log1p(rawStrainLoad / 45) / Math.log1p(45)))).toFixed(1))
-    : 0.0;
+  const rawStrainLoad = confirmedActivities.length > 0
+    ? Number((workoutLoad + ambientLoad).toFixed(1))
+    : Number((activeKcalLoad + vigorousLoad + cardioLoadWeighted + peakMetLoad).toFixed(1));
+  const strainScore = rows.length > 0 ? strainFromLoad(rawStrainLoad) : 0.0;
+  const workoutStrainScore = strainFromLoad(workoutLoad);
+  const ambientStrainScore = strainFromLoad(ambientLoad);
   const strainLevel =
     strainScore >= 18 ? 'All Out'
     : strainScore >= 14 ? 'Strenuous'
@@ -866,6 +1125,104 @@ export function decodeDaySummary(
       cur.push(w);
     }
     flushBout();
+  }
+
+  // Automatic Activity Detection (AAD): cluster sustained movement + elevated HR windows (bridging <= 4 min rest gaps)
+  // Excludes any window overlapping an already confirmed or dismissed activity.
+  const detectedActivities: DetectedActivityCandidate[] = [];
+  {
+    const overlapRatio = (s1: number, e1: number, s2: number, e2: number): number => {
+      const inter = Math.max(0, Math.min(e1, e2) - Math.max(s1, s2));
+      const minDur = Math.max(1, Math.min(e1 - s1, e2 - s2));
+      return inter / minDur;
+    };
+
+    const signalWins = motionEvents.filter((m) => {
+      if (isInAnySleep(m.ts)) return false;
+      if (m.estMet >= 2.5 || m.highIntensity >= 5) return true;
+      const hr = awakeMinuteHr.get(Math.floor(m.ts / 60000));
+      return hr != null && (hr - zoneRhr) / hrr >= 0.52;
+    });
+
+    let cur: typeof signalWins = [];
+    const flushCandidate = () => {
+      if (cur.length < 4) { cur = []; return; }
+      const startMs = cur[0].ts;
+      const endMs = cur[cur.length - 1].ts + 30000;
+      const durationMin = Number(((endMs - startMs) / 60000).toFixed(1));
+      const cPeakMet = Number(Math.max(...cur.map((m) => m.estMet)).toFixed(1));
+      const cAvgMet = Number((cur.reduce((s, m) => s + m.estMet, 0) / cur.length).toFixed(1));
+      const cSteps = cur.reduce((s, m) => s + m.estSteps, 0);
+      const cHighSec = cur.reduce((s, m) => s + (m.estMet >= 6.0 ? 30 : m.highIntensity), 0);
+      const cKcal = Math.round(
+        cur.reduce((s, m) => s + (m.estMet >= 2.0 ? (((m.estMet - 1.5) * 3.5) / 200) * 0.5 : 0), 0) * profile.weightKg
+      );
+      const hrStats = computeHrWindowStats(startMs, endMs);
+      const z2Plus = hrStats.zones.z2 + hrStats.zones.z3 + hrStats.zones.z4 + hrStats.zones.z5;
+      const z3Plus = hrStats.zones.z3 + hrStats.zones.z4 + hrStats.zones.z5;
+      const activeDensity = (cur.length * 0.5) / Math.max(1, durationMin);
+
+      // High-signal workout detection (zero rest-day spam):
+      // Require sustained active effort (>= 10 min & >= 45 kcal, or >= 8 min intense effort with >= 35 kcal & high MET/HR)
+      const isQualifying =
+        activeDensity >= 0.30 &&
+        ((durationMin >= 10.0 && cKcal >= 45) ||
+          (durationMin >= 8.0 && cKcal >= 35 && (cPeakMet >= 5.5 || z2Plus >= 4 || z3Plus >= 2)));
+
+      const alreadyHandled =
+        confirmedRows.some((a) => overlapRatio(startMs, endMs, a.start_ms, a.end_ms) >= 0.35) ||
+        dismissedRows.some((a) => overlapRatio(startMs, endMs, a.start_ms, a.end_ms) >= 0.35);
+
+      if (isQualifying && !alreadyHandled) {
+        const stepsPerMin = cSteps / Math.max(1, durationMin);
+        const rhythmicRatio = cur.filter((m) => m.rhythmicGait).length / Math.max(1, cur.length);
+        const highRatio = cur.filter((m) => m.estMet >= 5.0 || m.highIntensity >= 5).length / Math.max(1, cur.length);
+
+        let suggestedType = 'other';
+        if (stepsPerMin >= 110 && cAvgMet >= 5.2) suggestedType = 'running';
+        else if (stepsPerMin >= 65 && cAvgMet >= 3.8 && cPeakMet < 6.8) suggestedType = 'hiking';
+        else if (stepsPerMin >= 50 && rhythmicRatio >= 0.5 && cAvgMet < 4.5) suggestedType = 'walking';
+        else if (cPeakMet >= 6.2 && highRatio >= 0.25 && stepsPerMin < 95) suggestedType = 'hiit';
+        else if (cAvgMet >= 4.0 && stepsPerMin < 75 && cHighSec >= 30) suggestedType = 'rowing';
+        else if (cAvgMet >= 3.0 && stepsPerMin < 55) suggestedType = 'strength_training';
+
+        const meta = getActivityMeta(suggestedType);
+        const candLoad = Number(
+          (cKcal * 0.65 + (cHighSec / 60) * 10.0 + hrStats.cardio * 3.0 + Math.max(0, cPeakMet - 3.0) * 6).toFixed(1)
+        );
+        const confidence: 'high' | 'medium' =
+          durationMin >= 12 || cKcal >= 65 || cPeakMet >= 5.5 || z3Plus >= 3 ? 'high' : 'medium';
+
+        detectedActivities.push({
+          candidateKey: `${startMs}-${endMs}`,
+          startMs,
+          endMs,
+          durationMin,
+          suggestedType: meta.type,
+          suggestedTitle: meta.label,
+          confidence,
+          strainScore: strainFromLoad(candLoad),
+          estKcal: cKcal,
+          avgMet: cAvgMet,
+          peakMet: cPeakMet,
+          estSteps: cSteps,
+          highIntensitySec: cHighSec,
+          avgHrBpm: hrStats.avgHrBpm,
+          maxHrBpm: hrStats.maxHrBpm,
+          hrZoneMinutes: hrStats.zones,
+        });
+      }
+      cur = [];
+    };
+
+    for (const w of signalWins) {
+      // Bridge up to 4-minute rest intervals between sets / intervals
+      if (cur.length > 0 && w.ts - cur[cur.length - 1].ts > 240000) {
+        flushCandidate();
+      }
+      cur.push(w);
+    }
+    flushCandidate();
   }
 
   // Unified Daily Readiness (0 – 100) using sleep-only HRV, sleep lowest HR, nightly median temp (±5 cap), and sleep duration
@@ -918,6 +1275,13 @@ export function decodeDaySummary(
         vigorousLoad,
         cardioLoad: cardioLoadWeighted,
         peakMetLoad,
+        workoutLoad: Number(workoutLoad.toFixed(1)),
+        ambientLoad,
+        workoutStrainScore,
+        ambientStrainScore,
+        workoutKcal,
+        ambientKcal,
+        workoutMinutes: Number(workoutMinutes.toFixed(1)),
         maxHrEst,
         hrZoneMinutes,
         effortBouts,
@@ -925,6 +1289,8 @@ export function decodeDaySummary(
         truncated: false,
       },
     },
+    activities: confirmedActivities,
+    detectedActivities,
     readiness: {
       score: readinessScore,
       status: readinessStatus,
@@ -958,8 +1324,8 @@ export function decodeDaySummary(
     bmrFullDayKcal: Math.round(bmrDailyKcal),
     trackedHours: Number(elapsedHours.toFixed(1)),
     eveningSleepStartMs: eveningSleepStart,
-    activeKcal,
-    totalKcal,
+    activeKcal: finalActiveKcal,
+    totalKcal: finalTotalKcal,
     stateTransitions: full ? stateTransitions : stateTransitions.slice(-40),
   };
 }

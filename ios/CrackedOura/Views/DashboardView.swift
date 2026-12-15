@@ -44,7 +44,12 @@ struct DashboardView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { dest in
                 if dest == "strain" {
-                    StrainDetailView(summary: store.summary)
+                    StrainDetailView(
+                        summary: store.summary,
+                        onLogActivity: { store.send(.openLogActivity) },
+                        onConfirmDetected: { store.send(.openConfirmDetected($0)) },
+                        onEditActivity: { store.send(.openEditActivity($0)) }
+                    )
                 } else if dest == "readiness" {
                     ReadinessDetailView(summary: store.summary)
                 } else if dest == "sleep" {
@@ -72,6 +77,23 @@ struct DashboardView: View {
                 .presentationDetents([.medium, .large])
                 .presentationCornerRadius(24)
         }
+        .sheet(item: $store.activityDraft) { draft in
+            ActivityTagSheetView(
+                draft: draft,
+                isSaving: store.isSavingActivity,
+                onSave: { req, existingId in
+                    store.send(.saveActivity(req, existingId: existingId))
+                },
+                onDelete: { id in
+                    store.send(.deleteActivity(id))
+                },
+                onCancel: {
+                    store.send(.closeActivitySheet)
+                }
+            )
+            .presentationDetents([.large])
+            .presentationCornerRadius(24)
+        }
     }
 
     @ViewBuilder
@@ -79,6 +101,8 @@ struct DashboardView: View {
         switch section {
         case .heroRings:
             strainReadinessHero
+        case .activities:
+            activitiesCard
         case .kpiGrid:
             if !layout.visibleKPIs.isEmpty {
                 kpiGrid
@@ -372,6 +396,183 @@ struct DashboardView: View {
         }
         .frame(maxWidth: .infinity)
         .editorialCard(padding: 16)
+    }
+
+    // MARK: - Workouts & Retroactive Activity Tagging
+
+    private var activitiesCard: some View {
+        let confirmed = store.summary.activities ?? []
+        let detected = store.summary.detectedActivities ?? []
+        let bd = store.summary.dayStrain?.breakdown
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Workouts & Activities")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    if let bd, (bd.workoutMinutes ?? 0) > 0 {
+                        Text(String(format: "Workout Strain %.1f · Daily %.1f", bd.workoutStrainScore ?? 0, bd.ambientStrainScore ?? 0))
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.amber)
+                    } else if !detected.isEmpty {
+                        Text("\(detected.count) auto-detected \(detected.count == 1 ? "session" : "sessions") ready to tag")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.amber)
+                    } else {
+                        Text("Separate workouts from daily office strain")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
+                Spacer()
+                Button {
+                    store.send(.openLogActivity)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Log")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Theme.textPrimary))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Pending Auto-Detected Activities
+            if !detected.isEmpty {
+                VStack(spacing: 10) {
+                    ForEach(detected) { cand in
+                        let opt = ActivityTypeOption.forType(cand.suggestedType)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.amber)
+                                Text("DETECTED ACTIVITY")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .tracking(0.5)
+                                    .foregroundStyle(Theme.amber)
+                                Spacer()
+                                Text("\(cand.startDate.formatted(date: .omitted, time: .shortened)) – \(cand.endDate.formatted(date: .omitted, time: .shortened))")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+
+                            HStack(spacing: 10) {
+                                Text(opt.emoji)
+                                    .font(.system(size: 22))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(cand.suggestedTitle) · \(Int(cand.durationMin.rounded()))m")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(String(format: "Est Strain %.1f · %d kcal · %.1f MET peak%@", cand.strainScore, cand.estKcal, cand.peakMet, cand.avgHrBpm.map { " · \($0) bpm" } ?? ""))
+                                        .font(.system(size: 11.5).monospacedDigit())
+                                        .foregroundStyle(Theme.textMuted)
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    store.send(.openConfirmDetected(cand))
+                                } label: {
+                                    Text("Confirm & Tag")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.textPrimary))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    store.send(.dismissDetectedActivity(cand))
+                                } label: {
+                                    Text("Dismiss")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(Theme.textMuted)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.amberSoft))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                .foregroundStyle(Theme.amber.opacity(0.55))
+                        )
+                    }
+                }
+            }
+
+            // Confirmed Activities
+            if !confirmed.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(confirmed.enumerated()), id: \.element.id) { idx, act in
+                        if idx > 0 {
+                            Divider().overlay(Theme.border).padding(.vertical, 10)
+                        }
+                        let opt = ActivityTypeOption.forType(act.activityType)
+                        Button {
+                            store.send(.openEditActivity(act))
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(opt.emoji)
+                                    .font(.system(size: 20))
+                                    .frame(width: 38, height: 38)
+                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.indigo.opacity(0.10)))
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(act.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(Theme.textPrimary)
+                                        Text(act.intensity.replacingOccurrences(of: "_", with: " ").capitalized)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(Theme.textMuted)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Theme.surfaceSubtle))
+                                    }
+                                    Text("\(act.startDate.formatted(date: .omitted, time: .shortened)) – \(act.endDate.formatted(date: .omitted, time: .shortened)) · \(Int(act.durationMin.rounded()))m · \(act.activeKcal) kcal\(act.avgHrBpm.map { " · \($0) bpm" } ?? "")")
+                                        .font(.system(size: 11.5).monospacedDigit())
+                                        .foregroundStyle(Theme.textMuted)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text(String(format: "%.1f", act.strainScore))
+                                        .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(Theme.amber)
+                                    Text("STRAIN")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(Theme.textFaint)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else if detected.isEmpty {
+                Text("No workouts tagged yet. Sync after a session for automatic detection, or tap + Log to retroactively tag any workout.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textMuted)
+                    .padding(.top, 2)
+            }
+        }
+        .editorialCard()
     }
 
     // MARK: - Customizable Editorial KPI Bento Cards

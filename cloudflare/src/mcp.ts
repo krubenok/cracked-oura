@@ -1,4 +1,4 @@
-import { decodeDaySummary, type RawEventRow, type UserProfile } from './decoder';
+import { ACTIVITY_CATALOG, decodeDaySummary, getActivityMeta, type ActivityRow, type RawEventRow, type UserProfile } from './decoder';
 import { timingSafeStringEqual } from './auth';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'] as const;
@@ -10,7 +10,8 @@ const SERVER_INFO = {
 const SERVER_INSTRUCTIONS =
   'Personal biometric and fitness telemetry from Sawyer Billings\' Oura Ring 4 stored in Cloudflare D1. ' +
   'Use get_fitness_context_brief for a single-call coaching snapshot, get_daily_summary for a specific day, ' +
-  'get_heart_rate_timeline and get_activity_and_effort for workout/recovery detail, and get_multi_day_trends for longitudinal trends.';
+  'get_activities to view confirmed workouts, pending auto-detected activity candidates, and workout-vs-ambient strain split, ' +
+  'tag_activity to retroactively tag or confirm workouts, get_heart_rate_timeline and get_activity_and_effort for workout/recovery detail, and get_multi_day_trends for longitudinal trends.';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -146,7 +147,7 @@ function prevDateKey(dateStr: string): string {
 
 async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetMin = 480) {
   const prevDay = prevDateKey(date);
-  const [base, dayEventsRes, prevEveningRes] = await Promise.all([
+  const [base, dayEventsRes, prevEveningRes, activitiesRes] = await Promise.all([
     loadRingAndProfile(env, ringId),
     env.DB.prepare(
       'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
@@ -158,6 +159,12 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetM
     )
       .bind(ringId, prevDay)
       .all<RawEventRow>(),
+    env.DB.prepare(
+      'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
+    )
+      .bind(ringId, date)
+      .all<ActivityRow>()
+      .catch(() => ({ results: [] as ActivityRow[] })),
   ]);
 
   const summary = decodeDaySummary(
@@ -172,6 +179,7 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetM
       ringBootMs: base.ringBootMs,
       prevEveningRows: prevEveningRes.results || [],
       tzOffsetMin,
+      activities: activitiesRes.results || [],
     }
   );
 
@@ -304,6 +312,41 @@ function summarizeDayCompact(
           phasesMin: s.sleep.phases,
         }
       : null,
+    activities: (s.activities || []).map((a) => ({
+      id: a.id,
+      activityType: a.activityType,
+      title: a.title,
+      category: a.category,
+      intensity: a.intensity,
+      startTime: formatLocalTime(a.startMs, tzOffsetMin),
+      endTime: formatLocalTime(a.endMs, tzOffsetMin),
+      durationMin: a.durationMin,
+      strainScore: a.strainScore,
+      activeKcal: a.activeKcal,
+      avgMet: a.avgMet,
+      peakMet: a.peakMet,
+      avgHrBpm: a.avgHrBpm,
+      maxHrBpm: a.maxHrBpm,
+      hrZoneMinutes: a.hrZoneMinutes,
+      notes: a.notes,
+      source: a.source,
+    })),
+    detectedActivitiesCount: (s.detectedActivities || []).length,
+    detectedActivities: (s.detectedActivities || []).map((d) => ({
+      candidateKey: d.candidateKey,
+      suggestedType: d.suggestedType,
+      suggestedTitle: d.suggestedTitle,
+      confidence: d.confidence,
+      startTime: formatLocalTime(d.startMs, tzOffsetMin),
+      endTime: formatLocalTime(d.endMs, tzOffsetMin),
+      durationMin: d.durationMin,
+      strainScore: d.strainScore,
+      estKcal: d.estKcal,
+      avgMet: d.avgMet,
+      peakMet: d.peakMet,
+      avgHrBpm: d.avgHrBpm,
+      maxHrBpm: d.maxHrBpm,
+    })),
   };
 }
 
@@ -316,7 +359,7 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
   const daySummaries = await Promise.all(
     candidateDates.map(async (dayKey) => {
       const prevDay = prevDateKey(dayKey);
-      const [res, prevEveningRes] = await Promise.all([
+      const [res, prevEveningRes, activitiesRes] = await Promise.all([
         env.DB.prepare(
           'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
         )
@@ -327,6 +370,12 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
         )
           .bind(ringId, prevDay)
           .all<RawEventRow>(),
+        env.DB.prepare(
+          'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
+        )
+          .bind(ringId, dayKey)
+          .all<ActivityRow>()
+          .catch(() => ({ results: [] as ActivityRow[] })),
       ]);
       const decoded = decodeDaySummary(
         res.results || [],
@@ -339,6 +388,7 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
           ringBootMs: base.ringBootMs,
           prevEveningRows: prevEveningRes.results || [],
           tzOffsetMin,
+          activities: activitiesRes.results || [],
         }
       );
       return summarizeDayCompact(dayKey, decoded, tzOffsetMin);
@@ -723,6 +773,101 @@ const MCP_TOOLS = [
         id: {
           type: 'integer',
           description: 'Numeric tag ID returned by log_tag or list_tags.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_activities',
+    description:
+      'Get confirmed tagged workouts, pending auto-detected physical activity candidates, and the Workout vs Ambient (everyday/office) Strain & Calorie breakdown for a specific date or trailing N days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {
+          type: 'string',
+          description: 'Optional specific date (YYYY-MM-DD). If omitted, returns activities across the last N days.',
+        },
+        days: {
+          type: 'integer',
+          description: 'Number of trailing days to inspect when date is omitted (1-30, default 7).',
+          default: 7,
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
+    },
+  },
+  {
+    name: 'tag_activity',
+    description:
+      'Retroactively tag a physical workout (or confirm/dismiss an auto-detected activity window) so it is recognized separately within Day Strain and overlaid on the timeline. Supported activity_type values: ' +
+      Object.keys(ACTIVITY_CATALOG).join(', ') + '.',
+    inputSchema: {
+      type: 'object',
+      required: ['activity_type', 'start_time', 'end_time'],
+      properties: {
+        id: {
+          type: 'integer',
+          description: 'Optional existing activity ID to update instead of creating a new one.',
+        },
+        date: {
+          type: 'string',
+          description: 'Local date (YYYY-MM-DD). Defaults to today.',
+        },
+        start_time: {
+          type: 'string',
+          description: 'Local start time on date (e.g. "16:00" or "2026-12-14 16:00").',
+        },
+        end_time: {
+          type: 'string',
+          description: 'Local end time on date (e.g. "17:05" or "2026-12-14 17:05").',
+        },
+        activity_type: {
+          type: 'string',
+          enum: Object.keys(ACTIVITY_CATALOG),
+          description: 'Normalized physical activity type.',
+        },
+        title: {
+          type: 'string',
+          description: 'Optional display title (e.g. "5K Erg Row", "Upper Body Lift", "Dawn Patrol Surf"). Defaults to the activity_type label.',
+        },
+        intensity: {
+          type: 'string',
+          enum: ['easy', 'moderate', 'hard', 'all_out'],
+          default: 'moderate',
+          description: 'Perceived effort / session intensity.',
+        },
+        dismiss: {
+          type: 'boolean',
+          default: false,
+          description: 'Set true to dismiss an auto-detected candidate window so it no longer prompts as a workout.',
+        },
+        notes: {
+          type: 'string',
+          description: 'Optional workout notes (sets/reps, split pace, wave height, etc.).',
+        },
+        tz_offset_min: {
+          type: 'integer',
+          description: 'Timezone offset in minutes west of UTC (default 480 for PST).',
+          default: 480,
+        },
+      },
+    },
+  },
+  {
+    name: 'delete_activity',
+    description: 'Delete a previously tagged or dismissed activity by its numeric id.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: {
+          type: 'integer',
+          description: 'Numeric activity ID returned by get_activities or tag_activity.',
         },
       },
     },
@@ -1354,6 +1499,137 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       const id = Number(args.id);
       if (!Number.isInteger(id) || id <= 0) throw new Error('Valid numeric id is required');
       const res = await env.DB.prepare('DELETE FROM user_tags WHERE id = ?').bind(id).run();
+      return { ok: true, deleted: (res.meta?.changes || 0) > 0, id };
+    }
+
+    case 'get_activities': {
+      const specificDate = typeof args.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : null;
+      if (specificDate) {
+        const { summary } = await loadDaySummary(env, specificDate, '0x59', tzOffsetMin);
+        const b = summary.dayStrain.breakdown;
+        return {
+          date: specificDate,
+          strainSplit: {
+            totalStrain: summary.dayStrain.score,
+            level: summary.dayStrain.level,
+            workoutStrain: b.workoutStrainScore,
+            ambientStrain: b.ambientStrainScore,
+            workoutLoad: b.workoutLoad,
+            ambientLoad: b.ambientLoad,
+            workoutKcal: b.workoutKcal,
+            ambientKcal: b.ambientKcal,
+            workoutMinutes: b.workoutMinutes,
+          },
+          confirmedCount: summary.activities.length,
+          activities: summary.activities.map((a) => ({
+            ...a,
+            startTime: formatLocalTime(a.startMs, tzOffsetMin),
+            endTime: formatLocalTime(a.endMs, tzOffsetMin),
+          })),
+          pendingDetectedCount: summary.detectedActivities.length,
+          detectedActivities: summary.detectedActivities.map((d) => ({
+            ...d,
+            startTime: formatLocalTime(d.startMs, tzOffsetMin),
+            endTime: formatLocalTime(d.endMs, tzOffsetMin),
+          })),
+          supportedTypes: Object.keys(ACTIVITY_CATALOG),
+        };
+      }
+
+      const days = Math.max(1, Math.min(30, Number(args.days ?? 7)));
+      const trends = await loadMultiDayTrends(env, days, tzOffsetMin);
+      const confirmed: Array<Record<string, unknown>> = [];
+      const pendingDetected: Array<Record<string, unknown>> = [];
+      const dailySplits = trends.daily.map((d) => {
+        for (const a of d.activities || []) confirmed.push({ date: d.date, ...a });
+        for (const det of d.detectedActivities || []) pendingDetected.push({ date: d.date, ...det });
+        const b = d.dayStrain?.breakdown;
+        return {
+          date: d.date,
+          totalStrain: d.dayStrain?.score ?? 0,
+          workoutStrain: b?.workoutStrainScore ?? 0,
+          ambientStrain: b?.ambientStrainScore ?? 0,
+          workoutKcal: b?.workoutKcal ?? 0,
+          ambientKcal: b?.ambientKcal ?? 0,
+          workoutMinutes: b?.workoutMinutes ?? 0,
+          confirmedCount: (d.activities || []).length,
+          pendingDetectedCount: (d.detectedActivities || []).length,
+        };
+      });
+
+      return {
+        requestedDays: days,
+        confirmedCount: confirmed.length,
+        pendingDetectedCount: pendingDetected.length,
+        activities: confirmed,
+        detectedActivities: pendingDetected,
+        dailySplits,
+        supportedTypes: Object.keys(ACTIVITY_CATALOG),
+      };
+    }
+
+    case 'tag_activity': {
+      const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
+      const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
+      if (startMs === null || endMs === null || endMs <= startMs) {
+        throw new Error('Valid start_time and end_time (with end_time after start_time) are required');
+      }
+      const meta = getActivityMeta(String(args.activity_type || 'other'));
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 80) : meta.label;
+      const intensity = ['easy', 'moderate', 'hard', 'all_out'].includes(String(args.intensity || ''))
+        ? String(args.intensity)
+        : 'moderate';
+      const status = args.dismiss === true ? 'dismissed' : 'confirmed';
+      const notes = typeof args.notes === 'string' && args.notes.trim() ? args.notes.trim().slice(0, 500) : null;
+      const now = Date.now();
+      const existingId = args.id != null ? Number(args.id) : null;
+
+      let id = 0;
+      if (existingId && Number.isInteger(existingId) && existingId > 0) {
+        await env.DB.prepare(
+          `UPDATE activities
+           SET day_key = ?, start_ms = ?, end_ms = ?, activity_type = ?, title = ?, intensity = ?, status = ?, notes = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(date, startMs, endMs, meta.type, title, intensity, status, notes, now, existingId)
+          .run();
+        id = existingId;
+      } else {
+        const res = await env.DB.prepare(
+          `INSERT INTO activities (ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at)
+           VALUES ('0x59', ?, ?, ?, ?, ?, ?, ?, ?, 'mcp', ?, ?)`
+        )
+          .bind(date, startMs, endMs, meta.type, title, intensity, status, notes, now, now)
+          .run();
+        id = Number(res.meta?.last_row_id || 0);
+      }
+
+      // Reload decoded day so the agent immediately gets the updated workout & ambient strain
+      const { summary } = await loadDaySummary(env, date, '0x59', tzOffsetMin);
+      const saved = summary.activities.find((a) => a.id === id) || null;
+      return {
+        ok: true,
+        id,
+        status,
+        date,
+        startTime: formatLocalTime(startMs, tzOffsetMin),
+        endTime: formatLocalTime(endMs, tzOffsetMin),
+        activity: saved,
+        updatedDayStrain: {
+          totalStrain: summary.dayStrain.score,
+          level: summary.dayStrain.level,
+          workoutStrain: summary.dayStrain.breakdown.workoutStrainScore,
+          ambientStrain: summary.dayStrain.breakdown.ambientStrainScore,
+          workoutKcal: summary.dayStrain.breakdown.workoutKcal,
+          ambientKcal: summary.dayStrain.breakdown.ambientKcal,
+        },
+      };
+    }
+
+    case 'delete_activity': {
+      const id = Number(args.id);
+      if (!Number.isInteger(id) || id <= 0) throw new Error('Valid numeric id is required');
+      const res = await env.DB.prepare('DELETE FROM activities WHERE id = ?').bind(id).run();
       return { ok: true, deleted: (res.meta?.changes || 0) > 0, id };
     }
 

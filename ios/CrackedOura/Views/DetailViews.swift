@@ -5,6 +5,9 @@ import SwiftUI
 
 struct StrainDetailView: View {
     let summary: DaySummary
+    var onLogActivity: (() -> Void)? = nil
+    var onConfirmDetected: ((DetectedActivityCandidate) -> Void)? = nil
+    var onEditActivity: ((ConfirmedActivity) -> Void)? = nil
 
     private var strain: DayStrainSummary? { summary.dayStrain }
     private var breakdown: DayStrainBreakdown? { strain?.breakdown }
@@ -17,6 +20,7 @@ struct StrainDetailView: View {
                 VStack(spacing: 16) {
                     heroHeader
                     if let b = breakdown {
+                        workoutVsAmbientCard(b)
                         loadContributionCard(b)
                         hrZonesCard(b)
                         effortBoutsCard(b)
@@ -31,6 +35,18 @@ struct StrainDetailView: View {
         }
         .navigationTitle("Day Strain")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let onLogActivity {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        onLogActivity()
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(Theme.amber)
+                    }
+                }
+            }
+        }
     }
 
     private var heroHeader: some View {
@@ -76,6 +92,119 @@ struct StrainDetailView: View {
         }
         .frame(maxWidth: .infinity)
         .editorialCard(padding: 20)
+    }
+
+    private func workoutVsAmbientCard(_ b: DayStrainBreakdown) -> some View {
+        let confirmed = summary.activities ?? []
+        let detected = summary.detectedActivities ?? []
+        let wStrain = b.workoutStrainScore ?? 0
+        let aStrain = b.ambientStrainScore ?? (strain?.score ?? 0)
+        let wKcal = b.workoutKcal ?? 0
+        let aKcal = b.ambientKcal ?? summary.activeKcal
+        let wMin = Int((b.workoutMinutes ?? 0).rounded())
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Workout vs Daily Strain")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                if let onLogActivity {
+                    Button("+ Tag Workout") { onLogActivity() }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                }
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("WORKOUT STRAIN")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(Theme.amber)
+                    Text(String(format: "%.1f", wStrain))
+                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("\(wKcal) kcal · \(wMin)m")
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.amberSoft))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("DAILY / AMBIENT")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(Theme.textMuted)
+                    Text(String(format: "%.1f", aStrain))
+                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("\(aKcal) kcal · everyday")
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surfaceSubtle))
+            }
+
+            if !confirmed.isEmpty {
+                Divider().overlay(Theme.border)
+                VStack(spacing: 10) {
+                    ForEach(confirmed) { act in
+                        let opt = ActivityTypeOption.forType(act.activityType)
+                        Button {
+                            onEditActivity?(act)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(opt.emoji).font(.system(size: 18))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(act.title)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text("\(act.startDate.formatted(date: .omitted, time: .shortened)) – \(act.endDate.formatted(date: .omitted, time: .shortened)) · \(Int(act.durationMin.rounded()))m · \(act.activeKcal) kcal")
+                                        .font(.system(size: 11.5).monospacedDigit())
+                                        .foregroundStyle(Theme.textMuted)
+                                }
+                                Spacer()
+                                Text(String(format: "Strain %.1f", act.strainScore))
+                                    .font(.system(size: 12, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(Theme.amber)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Theme.amberSoft))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !detected.isEmpty, let onConfirmDetected {
+                Divider().overlay(Theme.border)
+                ForEach(detected) { cand in
+                    Button {
+                        onConfirmDetected(cand)
+                    } label: {
+                        HStack {
+                            Image(systemName: "sparkles").foregroundStyle(Theme.amber)
+                            Text("Confirm \(cand.suggestedTitle) (\(cand.startDate.formatted(date: .omitted, time: .shortened)) · \(Int(cand.durationMin.rounded()))m)")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.textFaint)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .editorialCard()
     }
 
     private func loadContributionCard(_ b: DayStrainBreakdown) -> some View {

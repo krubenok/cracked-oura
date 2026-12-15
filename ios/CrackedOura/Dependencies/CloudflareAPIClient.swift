@@ -6,6 +6,8 @@ public struct CloudflareAPIClient: Sendable {
     public var fetchState: @Sendable (_ baseURL: String, _ token: String, _ date: String?) async throws -> OuraStateResponse
     public var ingest: @Sendable (_ baseURL: String, _ token: String, _ payload: IngestRequest) async throws -> IngestResponse
     public var updateProfile: @Sendable (_ baseURL: String, _ token: String, _ profile: UserProfile) async throws -> UserProfile
+    public var saveActivity: @Sendable (_ baseURL: String, _ token: String, _ existingId: Int?, _ payload: ActivityUpsertRequest) async throws -> Void
+    public var deleteActivity: @Sendable (_ baseURL: String, _ token: String, _ id: Int) async throws -> Void
 }
 
 extension CloudflareAPIClient: DependencyKey {
@@ -63,6 +65,37 @@ extension CloudflareAPIClient: DependencyKey {
                 throw URLError(.badServerResponse)
             }
             return profile
+        },
+        saveActivity: { baseURL, token, existingId, payload in
+            let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let path = existingId != nil ? "/api/activities/\(existingId!)" : "/api/activities"
+            let url = URL(string: base + path)!
+            var req = URLRequest(url: url)
+            req.httpMethod = existingId != nil ? "PUT" : "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+            req.setValue("CrackedOura-iOS/1.0", forHTTPHeaderField: "User-Agent")
+            req.httpBody = try JSONEncoder().encode(payload)
+            let (_, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+        },
+        deleteActivity: { baseURL, token, id in
+            let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let url = URL(string: base + "/api/activities/\(id)")!
+            var req = URLRequest(url: url)
+            req.httpMethod = "DELETE"
+            if !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+            req.setValue("CrackedOura-iOS/1.0", forHTTPHeaderField: "User-Agent")
+            let (_, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
         }
     )
 

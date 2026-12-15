@@ -1,6 +1,41 @@
 import ComposableArchitecture
 import Foundation
 
+public struct ActivityTagDraft: Equatable, Identifiable, Sendable {
+    public let id: String = UUID().uuidString
+    public var existingId: Int?
+    public var isDetected: Bool
+    public var dayKey: String
+    public var startDate: Date
+    public var endDate: Date
+    public var activityType: String
+    public var title: String
+    public var intensity: String
+    public var notes: String
+
+    public init(
+        existingId: Int? = nil,
+        isDetected: Bool = false,
+        dayKey: String,
+        startDate: Date,
+        endDate: Date,
+        activityType: String = "strength_training",
+        title: String = "Strength Training",
+        intensity: String = "moderate",
+        notes: String = ""
+    ) {
+        self.existingId = existingId
+        self.isDetected = isDetected
+        self.dayKey = dayKey
+        self.startDate = startDate
+        self.endDate = endDate
+        self.activityType = activityType
+        self.title = title
+        self.intensity = intensity
+        self.notes = notes
+    }
+}
+
 @Reducer
 public struct AppFeature {
     @ObservableState
@@ -16,6 +51,8 @@ public struct AppFeature {
         public var isLiveActivityActive: Bool = false
         public var showSettings: Bool = false
         public var showCalendarSheet: Bool = false
+        public var activityDraft: ActivityTagDraft?
+        public var isSavingActivity: Bool = false
         public var errorMessage: String?
         public var hasTriggeredInitialSync: Bool = false
         public var lastSyncedRingTs: Int = UserDefaults.standard.integer(forKey: "oura_last_ring_ts")
@@ -63,6 +100,14 @@ public struct AppFeature {
         case liveActivityStateChecked(Bool)
         case setSettingsPresented(Bool)
         case setCalendarPresented(Bool)
+        case openLogActivity
+        case openConfirmDetected(DetectedActivityCandidate)
+        case openEditActivity(ConfirmedActivity)
+        case closeActivitySheet
+        case saveActivity(ActivityUpsertRequest, existingId: Int?)
+        case dismissDetectedActivity(DetectedActivityCandidate)
+        case deleteActivity(Int)
+        case activityMutationResponse(Result<Bool, Error>)
         case saveSettings
         case saveProfile(weightLbs: Double, heightFeet: Int, heightInches: Int)
         case dismissError
@@ -77,9 +122,17 @@ public struct AppFeature {
                  (.nextDay, .nextDay),
                  (.jumpToToday, .jumpToToday),
                  (.toggleLiveActivity, .toggleLiveActivity),
+                 (.openLogActivity, .openLogActivity),
+                 (.closeActivitySheet, .closeActivitySheet),
                  (.saveSettings, .saveSettings),
                  (.dismissError, .dismissError):
                 return true
+            case (.openConfirmDetected(let a), .openConfirmDetected(let b)): return a == b
+            case (.openEditActivity(let a), .openEditActivity(let b)): return a == b
+            case (.dismissDetectedActivity(let a), .dismissDetectedActivity(let b)): return a == b
+            case (.deleteActivity(let a), .deleteActivity(let b)): return a == b
+            case (.saveActivity(let r1, let id1), .saveActivity(let r2, let id2)): return r1 == r2 && id1 == id2
+            case (.activityMutationResponse(.success(let a)), .activityMutationResponse(.success(let b))): return a == b
             case (.fetchCloudState(let a), .fetchCloudState(let b)): return a == b
             case (.bleEvent(let a), .bleEvent(let b)): return a == b
             case (.selectDate(let a), .selectDate(let b)): return a == b
@@ -269,6 +322,122 @@ public struct AppFeature {
             case let .setCalendarPresented(presented):
                 state.showCalendarSheet = presented
                 return .run { _ in await haptics.lightTap() }
+
+            case .openLogActivity:
+                let cal = Calendar.current
+                let now = Date()
+                let baseDay = state.selectedDate
+                let defaultEnd: Date
+                if state.isViewingToday {
+                    defaultEnd = now
+                } else {
+                    defaultEnd = cal.date(bySettingHour: 17, minute: 0, second: 0, of: baseDay) ?? baseDay
+                }
+                let defaultStart = defaultEnd.addingTimeInterval(-45 * 60)
+                state.activityDraft = ActivityTagDraft(
+                    dayKey: state.selectedDateKey,
+                    startDate: defaultStart,
+                    endDate: defaultEnd,
+                    activityType: "strength_training",
+                    title: "Strength Training",
+                    intensity: "moderate"
+                )
+                return .run { _ in await haptics.lightTap() }
+
+            case let .openConfirmDetected(candidate):
+                state.activityDraft = ActivityTagDraft(
+                    isDetected: true,
+                    dayKey: state.selectedDateKey,
+                    startDate: candidate.startDate,
+                    endDate: candidate.endDate,
+                    activityType: candidate.suggestedType,
+                    title: candidate.suggestedTitle,
+                    intensity: candidate.peakMet >= 6.5 ? "hard" : "moderate"
+                )
+                return .run { _ in await haptics.mediumTap() }
+
+            case let .openEditActivity(activity):
+                state.activityDraft = ActivityTagDraft(
+                    existingId: activity.id,
+                    isDetected: false,
+                    dayKey: activity.dayKey,
+                    startDate: activity.startDate,
+                    endDate: activity.endDate,
+                    activityType: activity.activityType,
+                    title: activity.title,
+                    intensity: activity.intensity,
+                    notes: activity.notes ?? ""
+                )
+                return .run { _ in await haptics.lightTap() }
+
+            case .closeActivitySheet:
+                state.activityDraft = nil
+                state.isSavingActivity = false
+                return .none
+
+            case let .saveActivity(payload, existingId):
+                state.isSavingActivity = true
+                let url = state.workerURL
+                let token = state.syncToken
+                return .run { send in
+                    await send(.activityMutationResponse(
+                        Result {
+                            try await api.saveActivity(url, token, existingId, payload)
+                            return true
+                        }
+                    ))
+                }
+
+            case let .dismissDetectedActivity(candidate):
+                let url = state.workerURL
+                let token = state.syncToken
+                let payload = ActivityUpsertRequest(
+                    dayKey: state.selectedDateKey,
+                    startMs: candidate.startMs,
+                    endMs: candidate.endMs,
+                    activityType: candidate.suggestedType,
+                    title: candidate.suggestedTitle,
+                    intensity: "moderate",
+                    status: "dismissed",
+                    notes: nil,
+                    source: "ios"
+                )
+                return .run { send in
+                    await haptics.lightTap()
+                    await send(.activityMutationResponse(
+                        Result {
+                            try await api.saveActivity(url, token, nil, payload)
+                            return true
+                        }
+                    ))
+                }
+
+            case let .deleteActivity(id):
+                state.isSavingActivity = true
+                let url = state.workerURL
+                let token = state.syncToken
+                return .run { send in
+                    await send(.activityMutationResponse(
+                        Result {
+                            try await api.deleteActivity(url, token, id)
+                            return true
+                        }
+                    ))
+                }
+
+            case .activityMutationResponse(.success):
+                state.isSavingActivity = false
+                state.activityDraft = nil
+                let dateKey = state.selectedDateKey
+                return .merge(
+                    .run { _ in await haptics.success() },
+                    .send(.fetchCloudState(dateKey))
+                )
+
+            case let .activityMutationResponse(.failure(error)):
+                state.isSavingActivity = false
+                state.errorMessage = "Could not save activity: \(error.localizedDescription)"
+                return .run { _ in await haptics.error() }
 
             case .saveSettings:
                 UserDefaults.standard.set(state.workerURL, forKey: "cf_worker_url")

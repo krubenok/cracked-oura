@@ -230,31 +230,63 @@ struct ChartsSectionView: View {
             if !buckets.isEmpty {
                 let minVal = max(35, ((buckets.map(\.minBpm).min() ?? 50) - 8) / 10 * 10)
                 let maxVal = min(210, ((buckets.map(\.maxBpm).max() ?? 120) + 12) / 10 * 10)
+                let hrDomainMin = buckets.first?.startDate ?? Date()
+                let hrDomainMax = buckets.last?.endDate ?? Date()
+                let visibleActivities = (summary.activities ?? []).filter { $0.endDate >= hrDomainMin && $0.startDate <= hrDomainMax }
+                let visibleDetected = (summary.detectedActivities ?? []).filter { $0.endDate >= hrDomainMin && $0.startDate <= hrDomainMax }
 
-                Chart(buckets) { b in
-                    AreaMark(
-                        x: .value("Time", b.midDate),
-                        yStart: .value("Min", b.minBpm),
-                        yEnd: .value("Max", b.maxBpm)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(Theme.rose.opacity(0.14))
+                Chart {
+                    ForEach(visibleDetected) { cand in
+                        RectangleMark(
+                            xStart: .value("Start", max(hrDomainMin, cand.startDate)),
+                            xEnd: .value("End", min(hrDomainMax, cand.endDate))
+                        )
+                        .foregroundStyle(Theme.amber.opacity(0.10))
+                    }
 
-                    LineMark(
-                        x: .value("Time", b.midDate),
-                        y: .value("Avg", b.avgBpm)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    .foregroundStyle(Theme.rose)
+                    ForEach(visibleActivities) { act in
+                        let opt = ActivityTypeOption.forType(act.activityType)
+                        RectangleMark(
+                            xStart: .value("Start", max(hrDomainMin, act.startDate)),
+                            xEnd: .value("End", min(hrDomainMax, act.endDate))
+                        )
+                        .foregroundStyle(Color.indigo.opacity(0.11))
+                        .annotation(position: .top, alignment: .center, spacing: 2) {
+                            Text("\(opt.emoji) \(act.title)")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.indigo)
+                                .lineLimit(1)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.indigo.opacity(0.12)))
+                        }
+                    }
 
-                    if let sel = selectedHrBucket, sel.id == b.id {
-                        RuleMark(x: .value("Time", b.midDate))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .foregroundStyle(Theme.rose.opacity(0.5))
-                        PointMark(x: .value("Time", b.midDate), y: .value("Avg", b.avgBpm))
-                            .symbolSize(64)
-                            .foregroundStyle(Theme.rose)
+                    ForEach(buckets) { b in
+                        AreaMark(
+                            x: .value("Time", b.midDate),
+                            yStart: .value("Min", b.minBpm),
+                            yEnd: .value("Max", b.maxBpm)
+                        )
+                        .interpolationMethod(.catmullRom)
+                        .foregroundStyle(Theme.rose.opacity(0.14))
+
+                        LineMark(
+                            x: .value("Time", b.midDate),
+                            y: .value("Avg", b.avgBpm)
+                        )
+                        .interpolationMethod(.catmullRom)
+                        .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        .foregroundStyle(Theme.rose)
+
+                        if let sel = selectedHrBucket, sel.id == b.id {
+                            RuleMark(x: .value("Time", b.midDate))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                .foregroundStyle(Theme.rose.opacity(0.5))
+                            PointMark(x: .value("Time", b.midDate), y: .value("Avg", b.avgBpm))
+                                .symbolSize(64)
+                                .foregroundStyle(Theme.rose)
+                        }
                     }
                 }
                 .chartYScale(domain: minVal...max(minVal + 20, maxVal))
@@ -332,32 +364,64 @@ struct ChartsSectionView: View {
             if !buckets.isEmpty {
                 let peak = buckets.map(\.peakMet).max() ?? 1.0
                 let yMax = max(8.0, ceil(peak / 2.0) * 2.0)
+                let mDomainMin = buckets.first?.startDate ?? Date()
+                let mDomainMax = buckets.last?.endDate ?? Date()
+                let visibleActivities = (summary.activities ?? []).filter { $0.endDate >= mDomainMin && $0.startDate <= mDomainMax }
+                let visibleDetected = (summary.detectedActivities ?? []).filter { $0.endDate >= mDomainMin && $0.startDate <= mDomainMax }
 
-                Chart(buckets) { b in
-                    // Tinted Peak MET bar
-                    RectangleMark(
-                        xStart: .value("Start", b.insetStart),
-                        xEnd: .value("End", b.insetEnd),
-                        yStart: .value("Base", 0.0),
-                        yEnd: .value("Peak MET", b.peakMet)
-                    )
-                    .cornerRadius(4)
-                    .foregroundStyle(effortPeakColor(for: b).opacity(0.35))
+                Chart {
+                    ForEach(visibleDetected) { cand in
+                        RectangleMark(
+                            xStart: .value("Start", max(mDomainMin, cand.startDate)),
+                            xEnd: .value("End", min(mDomainMax, cand.endDate))
+                        )
+                        .foregroundStyle(Theme.amber.opacity(0.10))
+                    }
 
-                    // Solid Average MET bar
-                    RectangleMark(
-                        xStart: .value("Start", b.insetStart),
-                        xEnd: .value("End", b.insetEnd),
-                        yStart: .value("Base", 0.0),
-                        yEnd: .value("Avg MET", b.avgMet)
-                    )
-                    .cornerRadius(4)
-                    .foregroundStyle(effortAvgColor(for: b))
+                    ForEach(visibleActivities) { act in
+                        let opt = ActivityTypeOption.forType(act.activityType)
+                        RectangleMark(
+                            xStart: .value("Start", max(mDomainMin, act.startDate)),
+                            xEnd: .value("End", min(mDomainMax, act.endDate))
+                        )
+                        .foregroundStyle(Color.indigo.opacity(0.11))
+                        .annotation(position: .top, alignment: .center, spacing: 2) {
+                            Text("\(opt.emoji) \(act.title)")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.indigo)
+                                .lineLimit(1)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.indigo.opacity(0.12)))
+                        }
+                    }
 
-                    if let sel = selectedMotionBucket, sel.id == b.id {
-                        RuleMark(x: .value("Time", b.midDate))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .foregroundStyle(Theme.textMuted.opacity(0.5))
+                    ForEach(buckets) { b in
+                        // Tinted Peak MET bar
+                        RectangleMark(
+                            xStart: .value("Start", b.insetStart),
+                            xEnd: .value("End", b.insetEnd),
+                            yStart: .value("Base", 0.0),
+                            yEnd: .value("Peak MET", b.peakMet)
+                        )
+                        .cornerRadius(4)
+                        .foregroundStyle(effortPeakColor(for: b).opacity(0.35))
+
+                        // Solid Average MET bar
+                        RectangleMark(
+                            xStart: .value("Start", b.insetStart),
+                            xEnd: .value("End", b.insetEnd),
+                            yStart: .value("Base", 0.0),
+                            yEnd: .value("Avg MET", b.avgMet)
+                        )
+                        .cornerRadius(4)
+                        .foregroundStyle(effortAvgColor(for: b))
+
+                        if let sel = selectedMotionBucket, sel.id == b.id {
+                            RuleMark(x: .value("Time", b.midDate))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                .foregroundStyle(Theme.textMuted.opacity(0.5))
+                        }
                     }
                 }
                 .chartYAxisLabel("METs", position: .leading)

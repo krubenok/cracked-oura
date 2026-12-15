@@ -451,6 +451,323 @@
       margin-left: auto;
     }
 
+    /* Workout vs Ambient Strain Split Pills */
+    .strain-split {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 7px;
+    }
+    .split-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+    .split-pill.workout {
+      background: rgba(217, 119, 6, 0.12);
+      color: #b45309;
+    }
+    .split-pill.ambient {
+      background: #f1f5f9;
+      color: #475569;
+    }
+
+    /* Workouts & Activity Tagging Section */
+    .activities-section {
+      margin-bottom: 22px;
+    }
+    .btn-primary-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid #0f172a;
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .btn-primary-sm:hover { background: #1e293b; }
+    .btn-primary-sm:active { transform: scale(0.98); }
+    .btn-ghost-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-ghost-sm:hover { background: #f8fafc; color: var(--text); border-color: #cbd5e1; }
+    .btn-danger-sm {
+      padding: 6px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(225, 29, 72, 0.25);
+      background: rgba(225, 29, 72, 0.06);
+      color: #be123c;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-danger-sm:hover { background: rgba(225, 29, 72, 0.12); }
+
+    .detected-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .detected-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 15px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(251, 191, 36, 0.04));
+      border: 1px dashed rgba(217, 119, 6, 0.45);
+    }
+    .detected-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #b45309;
+      margin-bottom: 3px;
+    }
+    .activity-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 0;
+    }
+    .activity-row + .activity-row {
+      border-top: 1px solid var(--border);
+    }
+    .activity-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .activity-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      font-size: 19px;
+      background: rgba(217, 119, 6, 0.11);
+      flex-shrink: 0;
+    }
+    .activity-title-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .activity-title {
+      font-size: 14.5px;
+      font-weight: 650;
+      color: var(--text);
+    }
+    .activity-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .activity-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .strain-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(217, 119, 6, 0.12);
+      color: #b45309;
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .chart-activity-band { cursor: pointer; }
+
+    /* Retroactive Activity Tag Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 900;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-sheet {
+      width: 100%;
+      max-width: 520px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 22px 22px 20px;
+      box-shadow: 0 24px 60px -16px rgba(15, 23, 42, 0.25);
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .modal-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .modal-close {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--muted);
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .type-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
+      margin: 8px 0 14px;
+    }
+    .type-opt {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 9px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.12s ease;
+    }
+    .type-opt:hover { background: #f8fafc; border-color: #cbd5e1; }
+    .type-opt.active {
+      border-color: #d97706;
+      background: rgba(245, 158, 11, 0.10);
+      color: #92400e;
+    }
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 12px;
+    }
+    .form-field label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .form-field input, .form-field textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+      font-size: 13.5px;
+      font-family: inherit;
+      color: var(--text);
+      outline: none;
+    }
+    .form-field input:focus, .form-field textarea:focus { border-color: #0f172a; }
+    .intensity-group {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .int-btn {
+      padding: 8px 6px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .int-btn.active {
+      background: #0f172a;
+      border-color: #0f172a;
+      color: #ffffff;
+    }
+    .modal-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .modal-actions-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+    }
+    .btn-save {
+      padding: 9px 18px;
+      border-radius: 10px;
+      border: none;
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-save:hover { background: #1e293b; }
+    .btn-save:disabled { opacity: 0.55; cursor: not-allowed; }
+    @media (max-width: 560px) {
+      .type-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
     .sleep-bar {
       height: 10px;
       border-radius: 999px;
@@ -650,6 +967,7 @@
           <span class="kpi-label">Day Strain</span>
           <div id="strainLevel" class="ring-status">Restorative</div>
           <div id="strainSub" class="ring-sub">0.0 / 21.0 · Cardiovascular &amp; effort load</div>
+          <div id="strainSplit" class="strain-split" style="display:none"></div>
         </div>
       </div>
 
@@ -724,6 +1042,25 @@
         <div id="valBattery" class="kpi-value">—</div>
         <div class="progress-track"><div id="batFill" class="progress-fill" style="width:0%"></div></div>
         <div id="subBattery" class="kpi-sub">Syncing automatically</div>
+      </div>
+    </section>
+
+    <!-- Workouts & Retroactive Activity Tagging -->
+    <section id="activitiesSection" class="activities-section">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Workouts &amp; Activity Tagging</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span id="activitiesSummaryNote" class="card-note">Workout vs daily strain</span>
+            <button id="btnLogActivity" type="button" class="btn-primary-sm">+ Log Activity</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div id="detectedActivitiesList" class="detected-list" style="display:none"></div>
+          <div id="confirmedActivitiesList">
+            <div class="empty" style="padding:14px 8px">No workouts tagged for this day yet. Confirm an auto-detected session or tap <strong>+ Log Activity</strong> to separate workout strain from office/daily movement.</div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -843,6 +1180,56 @@
   </div>
 
   <div id="chartTooltip" class="chart-tooltip" role="tooltip" aria-hidden="true"></div>
+
+  <!-- Retroactive Activity Tagging Modal -->
+  <div id="activityModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="activityModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span id="activityModalTitle" class="modal-title">Tag Activity</span>
+        <button id="btnCloseActivityModal" type="button" class="modal-close" aria-label="Close">×</button>
+      </div>
+      <div class="form-field" style="margin-bottom:4px">
+        <label>Activity Type</label>
+      </div>
+      <div id="activityTypeGrid" class="type-grid"></div>
+      <div class="form-field">
+        <label for="actTitleInput">Title</label>
+        <input id="actTitleInput" type="text" placeholder="e.g. Strength Training, 5K Erg Row, Dawn Patrol" maxlength="80" />
+      </div>
+      <div class="form-row">
+        <div class="form-field" style="margin-bottom:0">
+          <label for="actStartInput">Start Time</label>
+          <input id="actStartInput" type="time" />
+        </div>
+        <div class="form-field" style="margin-bottom:0">
+          <label for="actEndInput">End Time</label>
+          <input id="actEndInput" type="time" />
+        </div>
+      </div>
+      <div id="actDurationHint" style="font-size:11.5px;color:var(--muted);margin:-6px 0 12px;font-variant-numeric:tabular-nums"></div>
+      <div class="form-field">
+        <label>Intensity</label>
+        <div id="actIntensityGroup" class="intensity-group">
+          <button type="button" class="int-btn" data-intensity="easy">Easy</button>
+          <button type="button" class="int-btn active" data-intensity="moderate">Moderate</button>
+          <button type="button" class="int-btn" data-intensity="hard">Hard</button>
+          <button type="button" class="int-btn" data-intensity="all_out">All Out</button>
+        </div>
+      </div>
+      <div class="form-field">
+        <label for="actNotesInput">Notes (optional)</label>
+        <textarea id="actNotesInput" rows="2" placeholder="Sets/reps, pace, conditions, how it felt…" maxlength="500"></textarea>
+      </div>
+      <div id="actModalError" style="display:none;color:#be123c;font-size:12px;margin-top:4px"></div>
+      <div class="modal-actions">
+        <button id="btnDeleteActivity" type="button" class="btn-danger-sm" style="display:none">Delete</button>
+        <div class="modal-actions-right">
+          <button id="btnCancelActivity" type="button" class="btn-ghost-sm" style="padding:8px 14px;border-radius:10px">Cancel</button>
+          <button id="btnSaveActivity" type="button" class="btn-save">Save Activity</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
@@ -976,6 +1363,72 @@
       return anchorMs - Math.max(0, maxTs - ringTs) * 100;
     }
 
+    const ACTIVITY_TYPES = [
+      { type: 'strength_training', label: 'Strength Training', icon: '🏋️' },
+      { type: 'crossfit',          label: 'CrossFit',          icon: '🔥' },
+      { type: 'hiit',              label: 'HIIT / Intervals',  icon: '⚡' },
+      { type: 'running',           label: 'Running',           icon: '🏃' },
+      { type: 'cycling',           label: 'Cycling',           icon: '🚴' },
+      { type: 'rowing',            label: 'Rowing',            icon: '🚣' },
+      { type: 'surfing',           label: 'Surfing',           icon: '🏄' },
+      { type: 'swimming',          label: 'Swimming',          icon: '🏊' },
+      { type: 'walking',           label: 'Walking',           icon: '🚶' },
+      { type: 'hiking',            label: 'Hiking',            icon: '🥾' },
+      { type: 'yoga',              label: 'Yoga / Mobility',   icon: '🧘' },
+      { type: 'pilates',           label: 'Pilates',           icon: '🤸' },
+      { type: 'climbing',          label: 'Climbing',          icon: '🧗' },
+      { type: 'boxing',            label: 'Boxing / MMA',      icon: '🥊' },
+      { type: 'sports',            label: 'Sports',            icon: '🎾' },
+      { type: 'skiing',            label: 'Skiing / Board',    icon: '⛷️' },
+      { type: 'sauna',             label: 'Sauna',             icon: '🧖' },
+      { type: 'other',             label: 'Workout',           icon: '💪' },
+    ];
+    function activityIcon(type) {
+      return (ACTIVITY_TYPES.find((a) => a.type === type) || { icon: '💪' }).icon;
+    }
+    function escHtml(str) {
+      return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    // Build shaded SVG timeline bands for confirmed & pending detected activities
+    function buildActivityTimelineBands(snap, tMin, tMax, padLeft, chartW, padTop, chartH) {
+      const confirmed = snap?.summary?.activities || [];
+      const detected = snap?.summary?.detectedActivities || [];
+      const tSpan = Math.max(60000, tMax - tMin);
+      const xFor = (ms) => padLeft + Math.max(0, Math.min(1, (ms - tMin) / tSpan)) * chartW;
+      let svg = '';
+
+      for (const d of detected) {
+        if (d.endMs < tMin || d.startMs > tMax) continue;
+        const x1 = xFor(d.startMs);
+        const x2 = Math.max(x1 + 6, xFor(d.endMs));
+        const bw = x2 - x1;
+        svg += `<g class="chart-activity-band" data-detect-key="${escHtml(d.candidateKey)}">
+          <rect x="${x1.toFixed(1)}" y="${padTop}" width="${bw.toFixed(1)}" height="${chartH}"
+                fill="#f59e0b" fill-opacity="0.08" stroke="#d97706" stroke-width="1" stroke-dasharray="3 3" rx="4" />
+          <text x="${(x1 + bw / 2).toFixed(1)}" y="${padTop + 11}" text-anchor="middle"
+                fill="#b45309" font-size="9" font-weight="700" font-family="-apple-system, sans-serif">${bw > 44 ? 'Tap to tag' : '★'}</text>
+        </g>`;
+      }
+
+      for (const a of confirmed) {
+        if (a.endMs < tMin || a.startMs > tMax) continue;
+        const x1 = xFor(a.startMs);
+        const x2 = Math.max(x1 + 8, xFor(a.endMs));
+        const bw = x2 - x1;
+        const label = bw > 64 ? `${activityIcon(a.activityType)} ${a.title.slice(0, 14)}` : activityIcon(a.activityType);
+        svg += `<g class="chart-activity-band" data-activity-id="${a.id}">
+          <rect x="${x1.toFixed(1)}" y="${padTop}" width="${bw.toFixed(1)}" height="${chartH}"
+                fill="#4f46e5" fill-opacity="0.11" rx="4" />
+          <line x1="${x1.toFixed(1)}" y1="${padTop}" x2="${x2.toFixed(1)}" y2="${padTop}"
+                stroke="#4f46e5" stroke-width="2.5" stroke-linecap="round" />
+          <text x="${(x1 + bw / 2).toFixed(1)}" y="${padTop + 12}" text-anchor="middle"
+                fill="#3730a3" font-size="9.5" font-weight="700" font-family="-apple-system, sans-serif">${escHtml(label)}</text>
+        </g>`;
+      }
+      return svg;
+    }
+
     function renderHrChart(hr, snap) {
       const container = $('hrChart');
       const series = hr?.series || [];
@@ -1056,9 +1509,12 @@
       const xTitle = `<text x="${(padLeft + chartW / 2).toFixed(1)}" y="${h - 2}" text-anchor="middle"
         fill="#94a3b8" font-size="10" font-weight="500" font-family="-apple-system, sans-serif">Time (${bucketMinutes}-min blocks · shaded min–max range)</text>`;
 
+      const activityBands = buildActivityTimelineBands(snap, tMin, tMax, padLeft, chartW, padTop, chartH);
+
       container.innerHTML = `
         <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="display:block">
           ${gridAndY}
+          ${activityBands}
           ${yTitle}
           <line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + chartH}" stroke="#cbd5e1" stroke-width="1" />
           ${bandPath ? `<path d="${bandPath}" fill="#e11d48" fill-opacity="0.11" />` : ''}
@@ -1149,9 +1605,12 @@
       const xTitle = `<text x="${(padLeft + chartW / 2).toFixed(1)}" y="${h - 2}" text-anchor="middle"
         fill="#94a3b8" font-size="10" font-weight="500" font-family="-apple-system, sans-serif">Time (${bucketMinutes}-min blocks · solid avg, tinted peak)</text>`;
 
+      const activityBands = buildActivityTimelineBands(snap, tMin, tMax, padLeft, chartW, padTop, chartH);
+
       container.innerHTML = `
         <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="display:block">
           ${gridAndY}
+          ${activityBands}
           ${yTitle}
           <line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + chartH}" stroke="#cbd5e1" stroke-width="1" />
           ${bars}
@@ -1299,6 +1758,17 @@
         $('strainLevel').textContent = sum.dayStrain.level || 'Restorative';
         $('strainSub').textContent = `${s.toFixed(1)} / 21.0 · Cardiovascular & effort load`;
         $('strainArc').style.strokeDashoffset = (circ * (1 - pct)).toFixed(2);
+        const bd = sum.dayStrain.breakdown;
+        const splitEl = $('strainSplit');
+        if (bd && (bd.workoutMinutes > 0 || bd.workoutLoad > 0)) {
+          splitEl.style.display = 'flex';
+          splitEl.innerHTML = `
+            <span class="split-pill workout">🏋️ Workout ${(bd.workoutStrainScore || 0).toFixed(1)} · ${bd.workoutKcal || 0} kcal</span>
+            <span class="split-pill ambient">Daily ${(bd.ambientStrainScore || 0).toFixed(1)} · ${bd.ambientKcal || 0} kcal</span>
+          `;
+        } else {
+          splitEl.style.display = 'none';
+        }
       }
       if (sum.readiness) {
         const rs = Number(sum.readiness.score || 0);
@@ -1457,6 +1927,9 @@
         $('sleepStatusChip').className = 'chip';
         $('sleepBody').innerHTML = '<div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>';
       }
+
+      // Workouts & Retroactive Activity Tagging
+      renderActivitiesSection(sum);
 
       // Journal & Tags
       const tags = Array.isArray(snap.tags) ? snap.tags : [];
@@ -1718,6 +2191,301 @@
       }
       requestAnimationFrame(renderLoop);
     })();
+
+    // --- Retroactive Activity Tagging UI & Modal ---
+    let modalState = { id: null, dayKey: null, activityType: 'strength_training', intensity: 'moderate' };
+
+    function msToTimeInput(ms) {
+      const d = new Date(ms);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function timeInputToMs(dayKey, hhmm) {
+      const [y, mo, da] = dayKey.split('-').map(Number);
+      const [h, mi] = hhmm.split(':').map(Number);
+      return new Date(y, mo - 1, da, h, mi, 0, 0).getTime();
+    }
+
+    function updateModalDurationHint() {
+      const sVal = $('actStartInput').value;
+      const eVal = $('actEndInput').value;
+      const dayKey = modalState.dayKey || latestSnap?.summary?.selectedDate || latestSnap?.today;
+      if (!sVal || !eVal || !dayKey) { $('actDurationHint').textContent = ''; return; }
+      const diffMin = Math.round((timeInputToMs(dayKey, eVal) - timeInputToMs(dayKey, sVal)) / 60000);
+      if (diffMin <= 0) {
+        $('actDurationHint').textContent = 'End time must be after start time';
+        $('actDurationHint').style.color = '#be123c';
+      } else {
+        const hrs = Math.floor(diffMin / 60);
+        const mins = diffMin % 60;
+        $('actDurationHint').textContent = hrs > 0 ? `Duration: ${hrs}h ${mins}m (${diffMin} min)` : `Duration: ${diffMin} min`;
+        $('actDurationHint').style.color = 'var(--muted)';
+      }
+    }
+
+    function renderActivityTypeGrid() {
+      $('activityTypeGrid').innerHTML = ACTIVITY_TYPES.map((t) => `
+        <button type="button" class="type-opt ${modalState.activityType === t.type ? 'active' : ''}" data-type="${t.type}">
+          <span>${t.icon}</span><span>${t.label}</span>
+        </button>
+      `).join('');
+    }
+
+    function openActivityModal(opts = {}) {
+      const activeDay = latestSnap?.summary?.selectedDate || latestSnap?.today;
+      const now = Date.now();
+      const defaultEnd = activeDay === latestSnap?.today ? now : timeInputToMs(activeDay, '17:00');
+      const defaultStart = defaultEnd - 45 * 60000;
+
+      modalState = {
+        id: opts.id ?? null,
+        dayKey: opts.dayKey || activeDay,
+        activityType: opts.activityType || 'strength_training',
+        intensity: opts.intensity || 'moderate',
+      };
+
+      const meta = ACTIVITY_TYPES.find((t) => t.type === modalState.activityType) || ACTIVITY_TYPES[0];
+      $('activityModalTitle').textContent = modalState.id ? 'Edit Activity' : (opts.isDetected ? 'Confirm Detected Activity' : 'Log Activity');
+      $('actTitleInput').value = opts.title || meta.label;
+      $('actStartInput').value = msToTimeInput(opts.startMs || defaultStart);
+      $('actEndInput').value = msToTimeInput(opts.endMs || defaultEnd);
+      $('actNotesInput').value = opts.notes || '';
+      $('actModalError').style.display = 'none';
+      $('btnDeleteActivity').style.display = modalState.id ? 'inline-block' : 'none';
+      $('btnSaveActivity').disabled = false;
+      $('btnSaveActivity').textContent = modalState.id ? 'Save Changes' : 'Save Activity';
+
+      renderActivityTypeGrid();
+      document.querySelectorAll('#actIntensityGroup .int-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.intensity === modalState.intensity);
+      });
+      updateModalDurationHint();
+      $('activityModal').classList.add('open');
+    }
+
+    function closeActivityModal() {
+      $('activityModal').classList.remove('open');
+    }
+
+    function renderActivitiesSection(sum) {
+      const detected = Array.isArray(sum.detectedActivities) ? sum.detectedActivities : [];
+      const confirmed = Array.isArray(sum.activities) ? sum.activities : [];
+      const bd = sum.dayStrain?.breakdown;
+
+      const noteParts = [];
+      if (confirmed.length > 0) noteParts.push(`${confirmed.length} tagged`);
+      if (detected.length > 0) noteParts.push(`${detected.length} detected`);
+      if (bd && bd.workoutMinutes > 0) noteParts.push(`${Math.round(bd.workoutMinutes)}m workout`);
+      $('activitiesSummaryNote').textContent = noteParts.length ? noteParts.join(' · ') : 'Workout vs daily strain';
+
+      const detEl = $('detectedActivitiesList');
+      if (detected.length > 0) {
+        detEl.style.display = 'flex';
+        detEl.innerHTML = detected.map((d) => `
+          <div class="detected-card">
+            <div>
+              <div class="detected-badge">✨ Auto-Detected Activity · ${d.confidence === 'high' ? 'High' : 'Medium'} confidence</div>
+              <div class="activity-title-line">
+                <span class="activity-title">${activityIcon(d.suggestedType)} ${escHtml(d.suggestedTitle)}</span>
+                <span class="chip amber">${formatClock(d.startMs)} – ${formatClock(d.endMs)} · ${Math.round(d.durationMin)}m</span>
+              </div>
+              <div class="activity-meta">
+                Est Strain ${d.strainScore.toFixed(1)} · ${d.estKcal} kcal · Avg ${d.avgMet.toFixed(1)} / Peak ${d.peakMet.toFixed(1)} MET${d.avgHrBpm ? ` · Avg ${d.avgHrBpm} / Max ${d.maxHrBpm} bpm` : ''}
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button type="button" class="btn-primary-sm" data-confirm-detect="${escHtml(d.candidateKey)}">Confirm &amp; Tag</button>
+              <button type="button" class="btn-ghost-sm" data-dismiss-detect="${escHtml(d.candidateKey)}">Dismiss</button>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        detEl.style.display = 'none';
+        detEl.innerHTML = '';
+      }
+
+      const confEl = $('confirmedActivitiesList');
+      if (confirmed.length > 0) {
+        confEl.innerHTML = confirmed.map((a) => `
+          <div class="activity-row">
+            <div class="activity-left">
+              <div class="activity-icon">${activityIcon(a.activityType)}</div>
+              <div>
+                <div class="activity-title-line">
+                  <span class="activity-title">${escHtml(a.title)}</span>
+                  <span class="chip">${escHtml(a.intensity.replace('_', ' '))}</span>
+                  <span class="card-note">${formatClock(a.startMs)} – ${formatClock(a.endMs)} · ${Math.round(a.durationMin)}m</span>
+                </div>
+                <div class="activity-meta">
+                  ${a.activeKcal} kcal · Avg ${a.avgMet.toFixed(1)} / Peak ${a.peakMet.toFixed(1)} MET${a.avgHrBpm ? ` · Avg ${a.avgHrBpm} / Max ${a.maxHrBpm} bpm` : ''}${a.notes ? ` · ${escHtml(a.notes)}` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="activity-right">
+              <span class="strain-badge">Strain ${a.strainScore.toFixed(1)}</span>
+              <button type="button" class="btn-ghost-sm" data-edit-activity="${a.id}">Edit</button>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        confEl.innerHTML = '<div class="empty" style="padding:12px 6px">No workouts tagged for this day yet. Confirm an auto-detected session above or click <strong>+ Log Activity</strong> to separate gym/workout strain from daily office movement.</div>';
+      }
+    }
+
+    async function dismissDetectedCandidate(candidateKey) {
+      const det = (latestSnap?.summary?.detectedActivities || []).find((d) => d.candidateKey === candidateKey);
+      if (!det) return;
+      const dayKey = latestSnap?.summary?.selectedDate || latestSnap?.today;
+      await fetch('/api/activities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dayKey,
+          startMs: det.startMs,
+          endMs: det.endMs,
+          activityType: det.suggestedType,
+          title: det.suggestedTitle,
+          status: 'dismissed',
+          source: 'web',
+          tzOffsetMin: new Date().getTimezoneOffset(),
+        }),
+      });
+      await loadDate(selectedDate);
+    }
+
+    $('btnLogActivity').addEventListener('click', () => openActivityModal({}));
+    $('btnCloseActivityModal').addEventListener('click', closeActivityModal);
+    $('btnCancelActivity').addEventListener('click', closeActivityModal);
+    $('activityModal').addEventListener('click', (e) => {
+      if (e.target === $('activityModal')) closeActivityModal();
+    });
+    $('actStartInput').addEventListener('change', updateModalDurationHint);
+    $('actEndInput').addEventListener('change', updateModalDurationHint);
+
+    $('activityTypeGrid').addEventListener('click', (e) => {
+      const btn = e.target.closest('.type-opt');
+      if (!btn) return;
+      const prevMeta = ACTIVITY_TYPES.find((t) => t.type === modalState.activityType);
+      modalState.activityType = btn.dataset.type;
+      const nextMeta = ACTIVITY_TYPES.find((t) => t.type === modalState.activityType);
+      if (nextMeta && (!$('actTitleInput').value.trim() || (prevMeta && $('actTitleInput').value.trim() === prevMeta.label))) {
+        $('actTitleInput').value = nextMeta.label;
+      }
+      renderActivityTypeGrid();
+    });
+
+    $('actIntensityGroup').addEventListener('click', (e) => {
+      const btn = e.target.closest('.int-btn');
+      if (!btn) return;
+      modalState.intensity = btn.dataset.intensity;
+      document.querySelectorAll('#actIntensityGroup .int-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.intensity === modalState.intensity);
+      });
+    });
+
+    $('btnSaveActivity').addEventListener('click', async () => {
+      const dayKey = modalState.dayKey || latestSnap?.summary?.selectedDate || latestSnap?.today;
+      const startMs = timeInputToMs(dayKey, $('actStartInput').value);
+      const endMs = timeInputToMs(dayKey, $('actEndInput').value);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        $('actModalError').textContent = 'End time must be after start time.';
+        $('actModalError').style.display = 'block';
+        return;
+      }
+      $('btnSaveActivity').disabled = true;
+      $('btnSaveActivity').textContent = 'Saving…';
+      try {
+        const url = modalState.id ? `/api/activities/${modalState.id}` : '/api/activities';
+        const method = modalState.id ? 'PUT' : 'POST';
+        const res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dayKey,
+            startMs,
+            endMs,
+            activityType: modalState.activityType,
+            title: $('actTitleInput').value.trim(),
+            intensity: modalState.intensity,
+            notes: $('actNotesInput').value.trim() || null,
+            status: 'confirmed',
+            source: 'web',
+            tzOffsetMin: new Date().getTimezoneOffset(),
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        closeActivityModal();
+        await loadDate(selectedDate);
+      } catch (err) {
+        $('actModalError').textContent = `Could not save activity: ${err.message}`;
+        $('actModalError').style.display = 'block';
+        $('btnSaveActivity').disabled = false;
+        $('btnSaveActivity').textContent = 'Save Activity';
+      }
+    });
+
+    $('btnDeleteActivity').addEventListener('click', async () => {
+      if (!modalState.id) return;
+      $('btnDeleteActivity').disabled = true;
+      try {
+        await fetch(`/api/activities/${modalState.id}`, { method: 'DELETE' });
+        closeActivityModal();
+        await loadDate(selectedDate);
+      } finally {
+        $('btnDeleteActivity').disabled = false;
+      }
+    });
+
+    // Delegated click handlers for detected cards, edit buttons, and chart timeline bands
+    document.addEventListener('click', (e) => {
+      const confirmBtn = e.target.closest('[data-confirm-detect]');
+      if (confirmBtn) {
+        const key = confirmBtn.dataset.confirmDetect;
+        const det = (latestSnap?.summary?.detectedActivities || []).find((d) => d.candidateKey === key);
+        if (det) {
+          openActivityModal({
+            isDetected: true,
+            activityType: det.suggestedType,
+            title: det.suggestedTitle,
+            startMs: det.startMs,
+            endMs: det.endMs,
+            intensity: det.peakMet >= 6.5 ? 'hard' : 'moderate',
+          });
+        }
+        return;
+      }
+      const dismissBtn = e.target.closest('[data-dismiss-detect]');
+      if (dismissBtn) {
+        dismissDetectedCandidate(dismissBtn.dataset.dismissDetect);
+        return;
+      }
+      const editBtn = e.target.closest('[data-edit-activity]');
+      if (editBtn) {
+        const id = Number(editBtn.dataset.editActivity);
+        const act = (latestSnap?.summary?.activities || []).find((a) => a.id === id);
+        if (act) openActivityModal(act);
+        return;
+      }
+      const band = e.target.closest('.chart-activity-band');
+      if (band) {
+        if (band.dataset.activityId) {
+          const act = (latestSnap?.summary?.activities || []).find((a) => a.id === Number(band.dataset.activityId));
+          if (act) openActivityModal(act);
+        } else if (band.dataset.detectKey) {
+          const det = (latestSnap?.summary?.detectedActivities || []).find((d) => d.candidateKey === band.dataset.detectKey);
+          if (det) {
+            openActivityModal({
+              isDetected: true,
+              activityType: det.suggestedType,
+              title: det.suggestedTitle,
+              startMs: det.startMs,
+              endMs: det.endMs,
+              intensity: det.peakMet >= 6.5 ? 'hard' : 'moderate',
+            });
+          }
+        }
+      }
+    });
 
     $('datePicker').addEventListener('change', (e) => {
       if (e.target.value) loadDate(e.target.value);
