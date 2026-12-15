@@ -550,6 +550,8 @@ export function decodeDaySummary(
   // and single-beat PPG glitches never inflate strain.
   const vigorousMin = highIntensitySeconds / 60;
   let cardioLoad = 0;
+  const hrZoneMinutes = { z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 };
+  let maxHrEst = 188;
   if (hrSeries.length > 0) {
     const minuteBuckets = new Map<number, number[]>();
     for (const pt of hrSeries) {
@@ -563,20 +565,21 @@ export function decodeDaySummary(
       const sorted = bpms.sort((a, b) => a - b);
       minuteMedians.push(sorted[Math.floor(sorted.length / 2)]);
     }
-    const maxHrEst = Math.max(188, Math.min(210, Math.max(...minuteMedians, 0)));
+    maxHrEst = Math.max(188, Math.min(210, Math.max(...minuteMedians, 0)));
     for (const bpm of minuteMedians) {
       const pct = bpm / maxHrEst;
-      if (pct >= 0.90) cardioLoad += 8.0;
-      else if (pct >= 0.80) cardioLoad += 5.0;
-      else if (pct >= 0.70) cardioLoad += 2.5;
-      else if (pct >= 0.60) cardioLoad += 1.0;
+      if (pct >= 0.90) { cardioLoad += 8.0; hrZoneMinutes.z5 += 1; }
+      else if (pct >= 0.80) { cardioLoad += 5.0; hrZoneMinutes.z4 += 1; }
+      else if (pct >= 0.70) { cardioLoad += 2.5; hrZoneMinutes.z3 += 1; }
+      else if (pct >= 0.60) { cardioLoad += 1.0; hrZoneMinutes.z2 += 1; }
+      else { hrZoneMinutes.z1 += 1; }
     }
   }
-  const rawStrainLoad =
-    activeKcal * 0.45 +
-    vigorousMin * 6.5 +
-    cardioLoad * 3.0 +
-    Math.max(0, peakMet - 3.0) * 6;
+  const activeKcalLoad = Number((activeKcal * 0.45).toFixed(1));
+  const vigorousLoad = Number((vigorousMin * 6.5).toFixed(1));
+  const cardioLoadWeighted = Number((cardioLoad * 3.0).toFixed(1));
+  const peakMetLoad = Number((Math.max(0, peakMet - 3.0) * 6).toFixed(1));
+  const rawStrainLoad = Number((activeKcalLoad + vigorousLoad + cardioLoadWeighted + peakMetLoad).toFixed(1));
   const strainScore = rows.length > 0
     ? Number(Math.min(21.0, Math.max(0.0, 21.0 * (Math.log1p(rawStrainLoad / 45) / Math.log1p(45)))).toFixed(1))
     : 0.0;
@@ -587,24 +590,70 @@ export function decodeDaySummary(
     : strainScore >= 6 ? 'Light'
     : 'Restorative';
 
+  // Detect contiguous effort bouts (>= 2.5 MET or >= 5s high intensity, bridging <= 2.5 min gaps)
+  const effortBouts: Array<{
+    startMs: number;
+    endMs: number;
+    durationMin: number;
+    peakMet: number;
+    avgMet: number;
+    estSteps: number;
+    estKcal: number;
+    highIntensitySec: number;
+  }> = [];
+  {
+    const activeWins = motionEvents.filter((m) => m.estMet >= 2.5 || m.highIntensity >= 5);
+    let cur: typeof activeWins = [];
+    const flushBout = () => {
+      if (cur.length < 2) { cur = []; return; } // at least 1 minute of effort
+      const startMs = cur[0].ts;
+      const endMs = cur[cur.length - 1].ts + 30000;
+      const durationMin = Number((Math.max(0.5, (endMs - startMs) / 60000)).toFixed(1));
+      const bPeakMet = Number(Math.max(...cur.map((m) => m.estMet)).toFixed(1));
+      const bAvgMet = Number((cur.reduce((s, m) => s + m.estMet, 0) / cur.length).toFixed(1));
+      const bSteps = cur.reduce((s, m) => s + m.estSteps, 0);
+      const bHighSec = cur.reduce((s, m) => s + m.highIntensity, 0);
+      const bKcal = Math.round(
+        cur.reduce((s, m) => s + ((Math.max(0, m.estMet - 1.0) * 3.5) / 200) * 0.5, 0) * profile.weightKg
+      );
+      effortBouts.push({ startMs, endMs, durationMin, peakMet: bPeakMet, avgMet: bAvgMet, estSteps: bSteps, estKcal: bKcal, highIntensitySec: bHighSec });
+      cur = [];
+    };
+    for (const w of activeWins) {
+      if (cur.length > 0 && w.ts - cur[cur.length - 1].ts > 150000) {
+        flushBout();
+      }
+      cur.push(w);
+    }
+    flushBout();
+  }
+
   // Daily Readiness (0 – 100) from HRV, resting HR, skin temp, and sleep
   let readinessScore = 80;
+  let hrvImpact = 0;
+  let rhrImpact = 0;
+  let tempImpact = 0;
+  let sleepImpact = 0;
   if (hrvRmssd !== null) {
-    if (hrvRmssd >= 65) readinessScore += 7;
-    else if (hrvRmssd >= 45) readinessScore += 2;
-    else readinessScore -= 10;
+    if (hrvRmssd >= 65) hrvImpact = 7;
+    else if (hrvRmssd >= 45) hrvImpact = 2;
+    else hrvImpact = -10;
+    readinessScore += hrvImpact;
   }
   if (restingHr !== null) {
-    if (restingHr <= 58) readinessScore += 5;
-    else if (restingHr <= 66) readinessScore += 1;
-    else if (restingHr >= 74) readinessScore -= 8;
+    if (restingHr <= 58) rhrImpact = 5;
+    else if (restingHr <= 66) rhrImpact = 1;
+    else if (restingHr >= 74) rhrImpact = -8;
+    readinessScore += rhrImpact;
   }
   if (latestTemp && (latestTemp.maxF >= 99.5 || latestTemp.maxF <= 80.0)) {
-    readinessScore -= 6;
+    tempImpact = -6;
+    readinessScore += tempImpact;
   }
   if (sleep && sleep.durationMin > 0) {
-    if (sleep.durationMin >= 420) readinessScore += 6;
-    else if (sleep.durationMin < 330) readinessScore -= 10;
+    if (sleep.durationMin >= 420) sleepImpact = 6;
+    else if (sleep.durationMin < 330) sleepImpact = -10;
+    readinessScore += sleepImpact;
   }
   readinessScore = Math.max(20, Math.min(100, readinessScore));
   const readinessStatus = readinessScore >= 82 ? 'Optimal' : (readinessScore >= 68 ? 'Good' : 'Pay Attention');
@@ -620,10 +669,27 @@ export function decodeDaySummary(
       score: strainScore,
       max: 21.0,
       level: strainLevel,
+      breakdown: {
+        rawLoad: rawStrainLoad,
+        activeKcalLoad,
+        vigorousLoad,
+        cardioLoad: cardioLoadWeighted,
+        peakMetLoad,
+        maxHrEst,
+        hrZoneMinutes,
+        effortBouts: effortBouts.slice(-15),
+      },
     },
     readiness: {
       score: readinessScore,
       status: readinessStatus,
+      factors: {
+        baseScore: 80,
+        hrvImpact,
+        rhrImpact,
+        tempImpact,
+        sleepImpact,
+      },
     },
     heartRate,
     hrvRmssd,

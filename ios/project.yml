@@ -62,6 +62,7 @@ targets:
     sources:
       - path: CrackedOuraWidgets
       - path: Shared
+      - path: CrackedOura/App/LocalConfig.swift
     info:
       path: CrackedOuraWidgets/Info.plist
       properties:
@@ -76,3 +77,10 @@ targets:
         PRODUCT_NAME: CrackedOuraWidgets
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
+
+schemes:
+  CrackedOura:
+    build:
+      targets:
+        CrackedOura: all
+        CrackedOuraWidgets: all

@@ -72,15 +72,59 @@ public struct RingVersion: Codable, Equatable, Sendable {
     public let mac: String
 }
 
+public struct HRZoneMinutes: Codable, Equatable, Sendable {
+    public let z1: Int
+    public let z2: Int
+    public let z3: Int
+    public let z4: Int
+    public let z5: Int
+}
+
+public struct EffortBout: Codable, Equatable, Identifiable, Sendable {
+    public var id: Double { startMs }
+    public let startMs: Double
+    public let endMs: Double
+    public let durationMin: Double
+    public let peakMet: Double
+    public let avgMet: Double
+    public let estSteps: Int
+    public let estKcal: Int
+    public let highIntensitySec: Int
+
+    public var startDate: Date { Date(timeIntervalSince1970: startMs / 1000.0) }
+    public var endDate: Date { Date(timeIntervalSince1970: endMs / 1000.0) }
+}
+
+public struct DayStrainBreakdown: Codable, Equatable, Sendable {
+    public let rawLoad: Double
+    public let activeKcalLoad: Double
+    public let vigorousLoad: Double
+    public let cardioLoad: Double
+    public let peakMetLoad: Double
+    public let maxHrEst: Int
+    public let hrZoneMinutes: HRZoneMinutes
+    public let effortBouts: [EffortBout]
+}
+
 public struct DayStrainSummary: Codable, Equatable, Sendable {
     public let score: Double
     public let max: Double
     public let level: String
+    public let breakdown: DayStrainBreakdown?
+}
+
+public struct ReadinessFactors: Codable, Equatable, Sendable {
+    public let baseScore: Int
+    public let hrvImpact: Int
+    public let rhrImpact: Int
+    public let tempImpact: Int
+    public let sleepImpact: Int
 }
 
 public struct ReadinessSummary: Codable, Equatable, Sendable {
     public let score: Int
     public let status: String
+    public let factors: ReadinessFactors?
 }
 
 public struct DaySummary: Codable, Equatable, Sendable {

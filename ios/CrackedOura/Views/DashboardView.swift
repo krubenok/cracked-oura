@@ -10,31 +10,41 @@ struct DashboardView: View {
     ]
 
     var body: some View {
-        ZStack {
-            Theme.canvas.ignoresSafeArea()
+        NavigationStack {
+            ZStack {
+                Theme.canvas.ignoresSafeArea()
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 18) {
-                    headerBar
-                    dateNavigator
-                    if let err = store.errorMessage {
-                        errorBanner(err)
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 18) {
+                        headerBar
+                        dateNavigator
+                        if let err = store.errorMessage {
+                            errorBanner(err)
+                        }
+                        strainReadinessHero
+                        kpiGrid
+                        ChartsSectionView(summary: store.summary) {
+                            Task { await HapticsClient.liveValue.selectionTick() }
+                        }
+                        if !store.tags.isEmpty {
+                            journalCard
+                        }
                     }
-                    strainReadinessHero
-                    kpiGrid
-                    ChartsSectionView(summary: store.summary) {
-                        Task { await HapticsClient.liveValue.selectionTick() }
-                    }
-                    if !store.tags.isEmpty {
-                        journalCard
-                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 40)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-                .padding(.bottom, 40)
+                .refreshable {
+                    store.send(.pullToRefresh)
+                }
             }
-            .refreshable {
-                store.send(.pullToRefresh)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: String.self) { dest in
+                if dest == "strain" {
+                    StrainDetailView(summary: store.summary)
+                } else if dest == "readiness" {
+                    ReadinessDetailView(summary: store.summary)
+                }
             }
         }
         .onAppear {
@@ -190,27 +200,33 @@ struct DashboardView: View {
         let readinessProgress = min(1.0, max(0.0, Double(readiness?.score ?? 0) / 100.0))
 
         return HStack(spacing: 12) {
-            heroRingCard(
-                title: "DAY STRAIN",
-                value: strain.map { String(format: "%.1f", $0.score) } ?? "0.0",
-                denominator: "/ 21",
-                subtitle: strain?.level ?? "Restorative",
-                progress: strainProgress,
-                accent: Theme.amber,
-                accentSoft: Theme.amberSoft,
-                gradient: [Theme.amber, Theme.rose]
-            )
+            NavigationLink(value: "strain") {
+                heroRingCard(
+                    title: "DAY STRAIN",
+                    value: strain.map { String(format: "%.1f", $0.score) } ?? "0.0",
+                    denominator: "/ 21",
+                    subtitle: strain?.level ?? "Restorative",
+                    progress: strainProgress,
+                    accent: Theme.amber,
+                    accentSoft: Theme.amberSoft,
+                    gradient: [Theme.amber, Theme.rose]
+                )
+            }
+            .buttonStyle(.plain)
 
-            heroRingCard(
-                title: "READINESS",
-                value: readiness.map { "\($0.score)" } ?? "—",
-                denominator: readiness != nil ? "/ 100" : "",
-                subtitle: readiness?.status ?? "Baseline",
-                progress: readinessProgress,
-                accent: Theme.emerald,
-                accentSoft: Theme.emeraldSoft,
-                gradient: [Theme.emerald, Theme.blue]
-            )
+            NavigationLink(value: "readiness") {
+                heroRingCard(
+                    title: "READINESS",
+                    value: readiness.map { "\($0.score)" } ?? "—",
+                    denominator: readiness != nil ? "/ 100" : "",
+                    subtitle: readiness?.status ?? "Baseline",
+                    progress: readinessProgress,
+                    accent: Theme.emerald,
+                    accentSoft: Theme.emeraldSoft,
+                    gradient: [Theme.emerald, Theme.blue]
+                )
+            }
+            .buttonStyle(.plain)
         }
         .animation(Theme.spring, value: strain?.score ?? 0)
         .animation(Theme.spring, value: readiness?.score ?? 0)
@@ -227,10 +243,19 @@ struct DashboardView: View {
         gradient: [Color]
     ) -> some View {
         VStack(spacing: 12) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .bold))
-                .tracking(0.7)
-                .foregroundStyle(Theme.textMuted)
+            HStack {
+                Spacer()
+                Text(title)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(Theme.textMuted)
+                Spacer()
+            }
+            .overlay(alignment: .trailing) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Theme.textFaint)
+            }
 
             ZStack {
                 Circle()

@@ -13,13 +13,62 @@ struct OuraMetricsProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (OuraMetricsEntry) -> Void) {
-        completion(OuraMetricsEntry(date: Date(), metrics: SharedMetricsStore.load()))
+        if context.isPreview {
+            completion(OuraMetricsEntry(date: Date(), metrics: SharedMetricsStore.load()))
+            return
+        }
+        Task {
+            let live = await fetchLiveMetrics() ?? SharedMetricsStore.load()
+            completion(OuraMetricsEntry(date: Date(), metrics: live))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<OuraMetricsEntry>) -> Void) {
-        let entry = OuraMetricsEntry(date: Date(), metrics: SharedMetricsStore.load())
-        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+        Task {
+            let metrics = await fetchLiveMetrics() ?? SharedMetricsStore.load()
+            SharedMetricsStore.save(metrics)
+            let now = Date()
+            let entry = OuraMetricsEntry(date: now, metrics: metrics)
+            let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
+            completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+        }
+    }
+
+    private func fetchLiveMetrics() async -> WidgetMetricsSnapshot? {
+        let baseURL = LocalConfig.workerURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !baseURL.isEmpty else { return nil }
+        let tzMinutes = -TimeZone.current.secondsFromGMT() / 60
+        guard let url = URL(string: "\(baseURL)/api/state?tz=\(tzMinutes)") else { return nil }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("CrackedOura-Widget/1.0", forHTTPHeaderField: "User-Agent")
+        if !LocalConfig.syncToken.isEmpty {
+            req.setValue("Bearer \(LocalConfig.syncToken)", forHTTPHeaderField: "Authorization")
+        }
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            let decoded = try JSONDecoder().decode(OuraStateResponse.self, from: data)
+            let s = decoded.summary
+            return WidgetMetricsSnapshot(
+                restingHeartRate: s.heartRate?.resting ?? s.heartRate?.min,
+                latestHeartRate: s.heartRate?.latest,
+                activeCalories: s.activeKcal,
+                totalCalories: s.totalKcal,
+                steps: s.totalSteps,
+                distanceMiles: s.estDistanceMiles,
+                batteryLevel: decoded.ring.battery?.level,
+                hrvRmssd: s.hrvRmssd,
+                skinTempF: s.latestTemp?.maxF,
+                updatedAt: Date()
+            )
+        } catch {
+            return nil
+        }
     }
 }
 

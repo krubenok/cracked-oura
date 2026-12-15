@@ -1,0 +1,419 @@
+import SwiftUI
+
+// MARK: - Day Strain Detail View
+
+struct StrainDetailView: View {
+    let summary: DaySummary
+
+    private var strain: DayStrainSummary? { summary.dayStrain }
+    private var breakdown: DayStrainBreakdown? { strain?.breakdown }
+
+    var body: some View {
+        ZStack {
+            Theme.canvas.ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 16) {
+                    heroHeader
+                    if let b = breakdown {
+                        loadContributionCard(b)
+                        hrZonesCard(b)
+                        effortBoutsCard(b)
+                    } else {
+                        emptyInfoCard("Sync your ring to see the full cardiovascular and effort breakdown.")
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 40)
+            }
+        }
+        .navigationTitle("Day Strain")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var heroHeader: some View {
+        let score = strain?.score ?? 0
+        let progress = min(1.0, max(0.0, score / 21.0))
+
+        return VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .stroke(Theme.border, lineWidth: 11)
+                Circle()
+                    .trim(from: 0, to: progress)
+                    .stroke(
+                        LinearGradient(colors: [Theme.amber, Theme.rose], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        style: StrokeStyle(lineWidth: 11, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+
+                VStack(spacing: 2) {
+                    Text(String(format: "%.1f", score))
+                        .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("/ 21.0")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.textFaint)
+                }
+            }
+            .frame(width: 118, height: 118)
+
+            Text(strain?.level ?? "Restorative")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.amberSoft))
+
+            HStack(spacing: 20) {
+                miniStat("Active Burn", "\(summary.activeKcal) kcal")
+                miniStat("Vigorous", String(format: "%.1f min", Double(summary.highIntensitySeconds) / 60.0))
+                miniStat("Peak Effort", String(format: "%.1f MET", summary.peakMet))
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .editorialCard(padding: 20)
+    }
+
+    private func loadContributionCard(_ b: DayStrainBreakdown) -> some View {
+        let total = max(1.0, b.rawLoad)
+        let items: [(String, Double, String, Color)] = [
+            ("Active Burn", b.activeKcalLoad, "\(summary.activeKcal) kcal × 0.45", Theme.amber),
+            ("Vigorous Effort", b.vigorousLoad, String(format: "%.1f min × 6.5", Double(summary.highIntensitySeconds) / 60.0), Theme.rose),
+            ("Cardio HR Zones", b.cardioLoad, "1-min median Z2–Z5 × 3.0", Theme.blue),
+            ("Peak Intensity", b.peakMetLoad, String(format: "(%.1f − 3.0) MET × 6", max(3.0, summary.peakMet)), Theme.emerald),
+        ]
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("How Strain Is Calculated")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Text(String(format: "Load %.0f", b.rawLoad))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            ForEach(items, id: \.0) { title, val, formula, color in
+                let pct = min(1.0, max(0.0, val / total))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                        Spacer()
+                        Text(String(format: "+%.1f (%d%%)", val, Int((pct * 100).rounded())))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(color)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.surfaceSubtle)
+                            Capsule().fill(color)
+                                .frame(width: max(4, geo.size.width * pct))
+                        }
+                    }
+                    .frame(height: 6)
+                    Text(formula)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Theme.textFaint)
+                }
+            }
+
+            Divider().overlay(Theme.border)
+            Text("Logarithmic curve: 21 × ln(1 + load / 45) / ln(46). Early light effort ramps quickly; pushing past 15 requires sustained cardio & vigorous volume.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textMuted)
+        }
+        .editorialCard()
+    }
+
+    private func hrZonesCard(_ b: DayStrainBreakdown) -> some View {
+        let z = b.hrZoneMinutes
+        let maxHr = Double(b.maxHrEst)
+        let totalMin = max(1, z.z1 + z.z2 + z.z3 + z.z4 + z.z5)
+        let rows: [(String, String, Int, Color)] = [
+            ("Z5 VO2 Max", "\(Int(maxHr * 0.90))+ bpm", z.z5, Theme.rose),
+            ("Z4 Threshold", "\(Int(maxHr * 0.80))–\(Int(maxHr * 0.90)) bpm", z.z4, Color(red: 0.96, green: 0.35, blue: 0.25)),
+            ("Z3 Tempo", "\(Int(maxHr * 0.70))–\(Int(maxHr * 0.80)) bpm", z.z3, Theme.amber),
+            ("Z2 Aerobic", "\(Int(maxHr * 0.60))–\(Int(maxHr * 0.70)) bpm", z.z2, Theme.emerald),
+            ("Z1 Recovery", "<\(Int(maxHr * 0.60)) bpm", z.z1, Theme.textFaint),
+        ]
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Cardio HR Zones")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Text("Est Max \(b.maxHrEst) bpm")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            ForEach(rows, id: \.0) { name, range, mins, color in
+                let pct = Double(mins) / Double(totalMin)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(range)
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(Theme.textFaint)
+                    }
+                    .frame(width: 96, alignment: .leading)
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.surfaceSubtle)
+                            if mins > 0 {
+                                Capsule().fill(color)
+                                    .frame(width: max(6, geo.size.width * pct))
+                            }
+                        }
+                    }
+                    .frame(height: 8)
+
+                    Text("\(mins)m")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 42, alignment: .trailing)
+                }
+            }
+        }
+        .editorialCard()
+    }
+
+    private func effortBoutsCard(_ b: DayStrainBreakdown) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Detected Effort & Workout Blocks")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Text("\(b.effortBouts.count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            if b.effortBouts.isEmpty {
+                Text("No sustained effort blocks (≥ 2.5 MET for 1+ min) detected yet for this day.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textMuted)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(b.effortBouts.reversed().enumerated()), id: \.element.id) { idx, bout in
+                        if idx > 0 {
+                            Divider().overlay(Theme.border).padding(.vertical, 10)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("\(bout.startDate.formatted(date: .omitted, time: .shortened)) – \(bout.endDate.formatted(date: .omitted, time: .shortened))")
+                                    .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.textPrimary)
+                                Spacer()
+                                Text(String(format: "%.1f min", bout.durationMin))
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(bout.peakMet >= 5.0 ? Theme.amber : Theme.emerald)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(bout.peakMet >= 5.0 ? Theme.amberSoft : Theme.emeraldSoft))
+                            }
+
+                            HStack(spacing: 14) {
+                                Text(String(format: "Peak %.1f MET", bout.peakMet))
+                                Text(String(format: "Avg %.1f MET", bout.avgMet))
+                                Text("\(bout.estKcal) kcal")
+                                Text("~\(bout.estSteps) steps")
+                            }
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(Theme.textMuted)
+                        }
+                    }
+                }
+            }
+        }
+        .editorialCard()
+    }
+
+    private func miniStat(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(Theme.textPrimary)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textMuted)
+        }
+    }
+
+    private func emptyInfoCard(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.textMuted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .editorialCard()
+    }
+}
+
+// MARK: - Readiness Detail View
+
+struct ReadinessDetailView: View {
+    let summary: DaySummary
+
+    private var readiness: ReadinessSummary? { summary.readiness }
+
+    var body: some View {
+        ZStack {
+            Theme.canvas.ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 16) {
+                    heroHeader
+                    factorsCard
+                    if let sleep = summary.sleep {
+                        overnightRecoveryCard(sleep)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 40)
+            }
+        }
+        .navigationTitle("Readiness")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var heroHeader: some View {
+        let score = readiness?.score ?? 0
+        let progress = min(1.0, max(0.0, Double(score) / 100.0))
+
+        return VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .stroke(Theme.border, lineWidth: 11)
+                Circle()
+                    .trim(from: 0, to: progress)
+                    .stroke(
+                        LinearGradient(colors: [Theme.emerald, Theme.blue], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        style: StrokeStyle(lineWidth: 11, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+
+                VStack(spacing: 2) {
+                    Text("\(score)")
+                        .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("/ 100")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.textFaint)
+                }
+            }
+            .frame(width: 118, height: 118)
+
+            Text(readiness?.status ?? "Baseline")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.emerald)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.emeraldSoft))
+        }
+        .frame(maxWidth: .infinity)
+        .editorialCard(padding: 20)
+    }
+
+    private var factorsCard: some View {
+        let f = readiness?.factors
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Score Breakdown")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+
+            factorRow(
+                title: "Baseline",
+                detail: "Starting readiness anchor",
+                impact: f?.baseScore ?? 80,
+                isBase: true
+            )
+            Divider().overlay(Theme.border)
+            factorRow(
+                title: "HRV (RMSSD)",
+                detail: summary.hrvRmssd.map { "\($0) ms beat-to-beat variability" } ?? "Awaiting HRV",
+                impact: f?.hrvImpact ?? 0
+            )
+            Divider().overlay(Theme.border)
+            factorRow(
+                title: "Resting Heart Rate",
+                detail: summary.heartRate?.resting.map { "\($0) bpm resting" } ?? "Awaiting HR",
+                impact: f?.rhrImpact ?? 0
+            )
+            Divider().overlay(Theme.border)
+            factorRow(
+                title: "Skin Temperature",
+                detail: summary.latestTemp.map { String(format: "%.1f°F (%.1f°C)", $0.maxF, $0.maxC) } ?? "Awaiting temp",
+                impact: f?.tempImpact ?? 0
+            )
+            Divider().overlay(Theme.border)
+            factorRow(
+                title: "Sleep Duration",
+                detail: summary.sleep.map { "\($0.durationMin / 60)h \($0.durationMin % 60)m tracked" } ?? "No sleep logged yet",
+                impact: f?.sleepImpact ?? 0
+            )
+        }
+        .editorialCard()
+    }
+
+    private func factorRow(title: String, detail: String, impact: Int, isBase: Bool = false) -> some View {
+        let label = isBase ? "\(impact)" : (impact > 0 ? "+\(impact)" : "\(impact)")
+        let color: Color = isBase ? Theme.textPrimary : (impact > 0 ? Theme.emerald : (impact < 0 ? Theme.rose : Theme.textMuted))
+        let bg: Color = isBase ? Theme.surfaceSubtle : (impact > 0 ? Theme.emeraldSoft : (impact < 0 ? Theme.roseSoft : Theme.surfaceSubtle))
+
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(detail)
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Spacer()
+            Text(label)
+                .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                .foregroundStyle(color)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(bg))
+        }
+    }
+
+    private func overnightRecoveryCard(_ sleep: SleepSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Overnight Recovery Vitals")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 14) {
+                recoveryCell("Lowest HR Nadir", sleep.lowestHrBpm.map { "\($0) bpm" } ?? "—", sleep.lowestHrDate.map { $0.formatted(date: .omitted, time: .shortened) })
+                recoveryCell("Overnight HRV", sleep.avgHrvMs.map { "\($0) ms" } ?? "—", sleep.peakHrvMs.map { "Peak \($0) ms" })
+                recoveryCell("Sleep Score", sleep.score.map { "\($0) / 100" } ?? "—", sleep.scoreStatus)
+                recoveryCell("Respiratory Rate", summary.breathAvg.map { String(format: "%.1f /min", $0) } ?? "—", sleep.efficiencyPct.map { "\($0)% efficiency" })
+            }
+        }
+        .editorialCard()
+    }
+
+    private func recoveryCell(_ title: String, _ value: String, _ sub: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 11)).foregroundStyle(Theme.textMuted)
+            Text(value).font(.system(size: 18, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(Theme.textPrimary)
+            if let sub {
+                Text(sub).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.textFaint)
+            }
+        }
+    }
+}
