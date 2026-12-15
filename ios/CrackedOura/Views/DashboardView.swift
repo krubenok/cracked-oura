@@ -4,10 +4,18 @@ import SwiftUI
 struct DashboardView: View {
     @Bindable var store: StoreOf<AppFeature>
 
+    @State private var layout: DashboardLayoutConfig = DashboardLayoutConfig.load()
+    @State private var showCustomizeSheet: Bool = false
+    @State private var bucketMinutes: Int = 10
+
     private let columns = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12)
     ]
+
+    private var firstTimelineChartSection: DashboardSectionID? {
+        layout.visibleSections.first { $0 == .heartRateChart || $0 == .effortChart || $0 == .tempChart }
+    }
 
     var body: some View {
         NavigationStack {
@@ -21,13 +29,8 @@ struct DashboardView: View {
                         if let err = store.errorMessage {
                             errorBanner(err)
                         }
-                        strainReadinessHero
-                        kpiGrid
-                        ChartsSectionView(summary: store.summary) {
-                            Task { await HapticsClient.liveValue.selectionTick() }
-                        }
-                        if !store.tags.isEmpty {
-                            journalCard
+                        ForEach(layout.visibleSections) { section in
+                            sectionView(for: section)
                         }
                     }
                     .padding(.horizontal, 18)
@@ -44,6 +47,10 @@ struct DashboardView: View {
                     StrainDetailView(summary: store.summary)
                 } else if dest == "readiness" {
                     ReadinessDetailView(summary: store.summary)
+                } else if dest == "sleep" {
+                    SleepDetailView(summary: store.summary) {
+                        Task { await HapticsClient.liveValue.selectionTick() }
+                    }
                 }
             }
         }
@@ -60,14 +67,72 @@ struct DashboardView: View {
                 .presentationDetents([.medium])
                 .presentationCornerRadius(24)
         }
+        .sheet(isPresented: $showCustomizeSheet) {
+            CustomizeLayoutSheet(layout: $layout)
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(24)
+        }
     }
 
-    // MARK: - Header with 3D Brushed Titanium Ring
+    @ViewBuilder
+    private func sectionView(for section: DashboardSectionID) -> some View {
+        switch section {
+        case .heroRings:
+            strainReadinessHero
+        case .kpiGrid:
+            if !layout.visibleKPIs.isEmpty {
+                kpiGrid
+            }
+        case .sleepAnalysis:
+            NavigationLink(value: "sleep") {
+                ChartsSectionView(
+                    section: .sleepAnalysis,
+                    summary: store.summary,
+                    bucketMinutes: $bucketMinutes,
+                    showResolutionHeader: false
+                ) {
+                    Task { await HapticsClient.liveValue.selectionTick() }
+                }
+            }
+            .buttonStyle(.plain)
+        case .heartRateChart, .effortChart, .tempChart:
+            ChartsSectionView(
+                section: section,
+                summary: store.summary,
+                bucketMinutes: $bucketMinutes,
+                showResolutionHeader: section == firstTimelineChartSection
+            ) {
+                Task { await HapticsClient.liveValue.selectionTick() }
+            }
+        case .journal:
+            if !store.tags.isEmpty {
+                journalCard
+            }
+        }
+    }
+
+    // MARK: - Header with 3D Brushed Titanium Ring + Battery Indicator
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            BrushedTitaniumRingView(size: 56)
-                .frame(width: 56, height: 56)
+        let batteryLevel = store.ring?.battery?.level
+        let onCharger = store.ring?.advFlags?.onCharger ?? false
+
+        return HStack(spacing: 12) {
+            VStack(spacing: 3) {
+                BrushedTitaniumRingView(size: 56)
+                    .frame(width: 56, height: 56)
+
+                if let bat = batteryLevel {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(bat <= 20 ? Theme.amber : Theme.emerald)
+                            .frame(width: 5, height: 5)
+                        Text(onCharger ? "⚡️\(bat)%" : "\(bat)%")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Oura Ring 4")
@@ -101,14 +166,27 @@ struct DashboardView: View {
 
             Spacer()
 
+            // Customize Dashboard Layout
+            Button {
+                Task { await HapticsClient.liveValue.lightTap() }
+                showCustomizeSheet = true
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Theme.surface).overlay(Circle().strokeBorder(Theme.border)))
+            }
+            .accessibilityLabel("Customize Dashboard")
+
             // Pin Live Activity to Lock Screen & Dynamic Island
             Button {
                 store.send(.toggleLiveActivity)
             } label: {
                 Image(systemName: store.isLiveActivityActive ? "waveform.circle.fill" : "waveform.circle")
-                    .font(.system(size: 20, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(store.isLiveActivityActive ? Theme.emerald : Theme.textSecondary)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .background(Circle().fill(Theme.surface).overlay(Circle().strokeBorder(Theme.border)))
             }
             .accessibilityLabel("Toggle Live Activity")
@@ -118,9 +196,9 @@ struct DashboardView: View {
                 store.send(.setSettingsPresented(true))
             } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .background(Circle().fill(Theme.surface).overlay(Circle().strokeBorder(Theme.border)))
             }
             .accessibilityLabel("Settings")
@@ -296,10 +374,38 @@ struct DashboardView: View {
         .editorialCard(padding: 16)
     }
 
-    // MARK: - 6 Editorial KPI Bento Cards
+    // MARK: - Customizable Editorial KPI Bento Cards
 
     private var kpiGrid: some View {
         LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(layout.visibleKPIs) { kpi in
+                kpiView(for: kpi)
+            }
+        }
+        .animation(Theme.spring, value: store.summary.totalSteps)
+        .animation(Theme.spring, value: store.summary.activeKcal)
+    }
+
+    @ViewBuilder
+    private func kpiView(for kpi: KPICardID) -> some View {
+        switch kpi {
+        case .sleepScore:
+            NavigationLink(value: "sleep") {
+                let sl = store.summary.sleep
+                kpiCard(
+                    label: "SLEEP SCORE",
+                    chip: sl?.scoreStatus ?? "Overnight",
+                    chipColor: Theme.blue,
+                    chipBg: Theme.blueSoft,
+                    value: sl?.score.map { "\($0)" } ?? "—",
+                    unit: sl?.score != nil ? "/ 100" : "",
+                    sub: sl.map { "\($0.durationMin / 60)h \($0.durationMin % 60)m · \($0.efficiencyPct ?? 85)% eff" } ?? "Wear overnight",
+                    showChevron: true
+                )
+            }
+            .buttonStyle(.plain)
+
+        case .restingHR:
             kpiCard(
                 label: "RESTING HR",
                 chip: store.summary.heartRate.map { "\($0.min)–\($0.max)" } ?? "—",
@@ -310,6 +416,7 @@ struct DashboardView: View {
                 sub: store.summary.heartRate.map { "Latest \($0.latest) · Avg \($0.avg)" } ?? "Sampling PPG"
             )
 
+        case .hrv:
             kpiCard(
                 label: "HRV",
                 chip: "Recovery",
@@ -320,6 +427,7 @@ struct DashboardView: View {
                 sub: (store.summary.hrvRmssd ?? 0) >= 50 ? "RMSSD · Strong balance" : "RMSSD variability"
             )
 
+        case .steps:
             kpiCard(
                 label: "STEPS",
                 chip: String(format: "%.2f mi", store.summary.estDistanceMiles),
@@ -330,6 +438,7 @@ struct DashboardView: View {
                 sub: String(format: "%.1f min active", Double(store.summary.activeSeconds) / 60.0)
             )
 
+        case .activeBurn:
             kpiCard(
                 label: "ACTIVE BURN",
                 chip: String(format: "%.1f MET", store.summary.peakMet),
@@ -340,6 +449,7 @@ struct DashboardView: View {
                 sub: "\(store.summary.totalKcal) kcal total"
             )
 
+        case .skinTemp:
             kpiCard(
                 label: "SKIN TEMP",
                 chip: store.summary.latestTemp.map { String(format: "%.1f°C", $0.maxC) } ?? "—",
@@ -349,11 +459,7 @@ struct DashboardView: View {
                 unit: "°F",
                 sub: "\(store.summary.tempSeries.count) readings"
             )
-
-            batteryCard
         }
-        .animation(Theme.spring, value: store.summary.totalSteps)
-        .animation(Theme.spring, value: store.summary.activeKcal)
     }
 
     private func kpiCard(
@@ -363,7 +469,8 @@ struct DashboardView: View {
         chipBg: Color,
         value: String,
         unit: String,
-        sub: String
+        sub: String,
+        showChevron: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -378,6 +485,11 @@ struct DashboardView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(Capsule().fill(chipBg))
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.textFaint)
+                }
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {

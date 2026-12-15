@@ -54,10 +54,12 @@ private struct TempBucket: Identifiable, Equatable {
 // MARK: - Charts Section
 
 struct ChartsSectionView: View {
+    let section: DashboardSectionID
     let summary: DaySummary
+    @Binding var bucketMinutes: Int
+    let showResolutionHeader: Bool
     let onScrubTick: () -> Void
 
-    @State private var bucketMinutes: Int = 10
     @State private var selectedHrBucket: HeartRateBucket?
     @State private var selectedMotionBucket: MotionBucket?
     @State private var selectedTempBucket: TempBucket?
@@ -140,12 +142,22 @@ struct ChartsSectionView: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            resolutionHeader
-            heartRateCard
-            effortCard
-            temperatureCard
-            overnightCard
+        VStack(spacing: 12) {
+            if showResolutionHeader {
+                resolutionHeader
+            }
+            switch section {
+            case .heartRateChart:
+                heartRateCard
+            case .effortChart:
+                effortCard
+            case .tempChart:
+                temperatureCard
+            case .sleepAnalysis:
+                overnightCard
+            default:
+                EmptyView()
+            }
         }
     }
 
