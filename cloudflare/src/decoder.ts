@@ -370,46 +370,79 @@ export function decodeDaySummary(
   overnightVitals.sort((a, b) => a.ts - b.ts);
   sleepPeriodRecords.sort((a, b) => a.ts - b.ts);
 
-  if (sleepPeriodRecords.length >= 20 || overnightVitals.length >= 6) {
-    const bedtimeMs = sleepPeriodRecords.length > 0
-      ? sleepPeriodRecords[0].ts
-      : overnightVitals[0].ts;
-    const wakeTimeMs = sleepPeriodRecords.length > 0
-      ? sleepPeriodRecords[sleepPeriodRecords.length - 1].ts
-      : overnightVitals[overnightVitals.length - 1].ts;
+  // Split 0x6a records into contiguous sleep sessions (break on gaps > 45 min)
+  // so an isolated daytime/evening resting packet never stretches bedtime->wake across the whole day.
+  const sleepClusters: Array<typeof sleepPeriodRecords> = [];
+  if (sleepPeriodRecords.length > 0) {
+    let curCluster: typeof sleepPeriodRecords = [sleepPeriodRecords[0]];
+    for (let i = 1; i < sleepPeriodRecords.length; i++) {
+      if (sleepPeriodRecords[i].ts - sleepPeriodRecords[i - 1].ts > 45 * 60000) {
+        sleepClusters.push(curCluster);
+        curCluster = [];
+      }
+      curCluster.push(sleepPeriodRecords[i]);
+    }
+    sleepClusters.push(curCluster);
+  }
+
+  // Pick the primary sleep session (longest contiguous cluster with >= 20 records / ~10+ min)
+  const primarySleepRecords = sleepClusters
+    .filter((c) => c.length >= 20)
+    .sort((a, b) => {
+      const spanA = a[a.length - 1].ts - a[0].ts;
+      const spanB = b[b.length - 1].ts - b[0].ts;
+      return spanB - spanA;
+    })[0] || [];
+
+  // Similarly cluster 0x5d overnight vitals if no 0x6a cluster exists
+  const primaryVitals = primarySleepRecords.length > 0
+    ? overnightVitals.filter(
+        (v) =>
+          v.ts >= primarySleepRecords[0].ts - 15 * 60000 &&
+          v.ts <= primarySleepRecords[primarySleepRecords.length - 1].ts + 15 * 60000
+      )
+    : overnightVitals;
+
+  if (primarySleepRecords.length >= 20 || primaryVitals.length >= 6) {
+    const bedtimeMs = primarySleepRecords.length > 0
+      ? primarySleepRecords[0].ts
+      : primaryVitals[0].ts;
+    const wakeTimeMs = primarySleepRecords.length > 0
+      ? primarySleepRecords[primarySleepRecords.length - 1].ts
+      : primaryVitals[primaryVitals.length - 1].ts;
     const totalSpanMs = Math.max(5 * 60000, wakeTimeMs - bedtimeMs);
     const timeInBedMin = Math.max(5, Math.round(totalSpanMs / 60000));
 
     // Sleep onset latency: first 0x6a record where sleepState >= 1
-    const firstAsleep = sleepPeriodRecords.find((r) => r.sleepState >= 1);
+    const firstAsleep = primarySleepRecords.find((r) => r.sleepState >= 1);
     const latencyMin = firstAsleep
       ? Math.max(0, Math.min(90, Math.round((firstAsleep.ts - bedtimeMs) / 60000)))
       : 10;
 
-    // Overnight HR & HRV summary from 0x5d (5-min clean averages)
+    // Overnight HR & HRV summary from 0x5d (5-min clean averages within primary sleep window)
     let lowestHrBpm: number | null = null;
     let lowestHrTimeMs: number | null = null;
     let avgHrBpm: number | null = null;
     let avgHrvMs: number | null = null;
     let peakHrvMs: number | null = null;
-    if (overnightVitals.length > 0) {
-      let minPt = overnightVitals[0];
-      for (const v of overnightVitals) {
+    if (primaryVitals.length > 0) {
+      let minPt = primaryVitals[0];
+      for (const v of primaryVitals) {
         if (v.bpm < minPt.bpm) minPt = v;
       }
       lowestHrBpm = minPt.bpm;
       lowestHrTimeMs = minPt.ts;
-      avgHrBpm = Math.round(overnightVitals.reduce((s, v) => s + v.bpm, 0) / overnightVitals.length);
-      avgHrvMs = Math.round(overnightVitals.reduce((s, v) => s + v.hrv, 0) / overnightVitals.length);
-      peakHrvMs = Math.max(...overnightVitals.map((v) => v.hrv));
+      avgHrBpm = Math.round(primaryVitals.reduce((s, v) => s + v.bpm, 0) / primaryVitals.length);
+      avgHrvMs = Math.round(primaryVitals.reduce((s, v) => s + v.hrv, 0) / primaryVitals.length);
+      peakHrvMs = Math.max(...primaryVitals.map((v) => v.hrv));
     }
 
-    // Group 0x6a and 0x5d into 5-minute sleep epochs across [bedtimeMs, wakeTimeMs]
+    // Group primary 0x6a and 0x5d into 5-minute sleep epochs across [bedtimeMs, wakeTimeMs]
     const epochMs = 5 * 60000;
     const startBucket = Math.floor(bedtimeMs / epochMs) * epochMs;
     const endBucket = Math.floor(wakeTimeMs / epochMs) * epochMs;
     const motionByBucket = new Map<number, { motionSum: number; asleepCount: number; total: number; breathVals: number[]; hrVals: number[] }>();
-    for (const r of sleepPeriodRecords) {
+    for (const r of primarySleepRecords) {
       const k = Math.floor(r.ts / epochMs) * epochMs;
       const b = motionByBucket.get(k) || { motionSum: 0, asleepCount: 0, total: 0, breathVals: [], hrVals: [] };
       b.motionSum += r.motion;
@@ -421,7 +454,7 @@ export function decodeDaySummary(
     }
 
     const vitalByBucket = new Map<number, { bpm: number; hrv: number }>();
-    for (const v of overnightVitals) {
+    for (const v of primaryVitals) {
       const k = Math.floor(v.ts / epochMs) * epochMs;
       vitalByBucket.set(k, { bpm: v.bpm, hrv: v.hrv });
     }
@@ -435,9 +468,11 @@ export function decodeDaySummary(
     let sleepBuckets = 0;
 
     for (let t = startBucket; t <= endBucket; t += epochMs) {
-      const progress = (t - startBucket) / Math.max(epochMs, endBucket - startBucket);
       const mb = motionByBucket.get(t);
       const vb = vitalByBucket.get(t);
+      // Never hallucinate sleep for empty buckets that have neither 0x6a nor 0x5d data
+      if (!mb && !vb) continue;
+      const progress = (t - startBucket) / Math.max(epochMs, endBucket - startBucket);
       const bpm = vb?.bpm ?? (mb && mb.hrVals.length > 0 ? Math.round(mb.hrVals.reduce((a, c) => a + c, 0) / mb.hrVals.length) : nightBaseHr + 4);
       const hrv = vb?.hrv ?? nightAvgHrv;
       const motionAvg = mb && mb.total > 0 ? mb.motionSum / mb.total : 0;
@@ -510,7 +545,7 @@ export function decodeDaySummary(
       phases: stageMins,
       totalEpochs: hypnogram.length,
       hypnogram,
-      overnightVitals,
+      overnightVitals: primaryVitals,
     };
   } else {
     const totalSleepEpochs = sleepPhaseCounts.deep + sleepPhaseCounts.light + sleepPhaseCounts.rem + sleepPhaseCounts.awake;
