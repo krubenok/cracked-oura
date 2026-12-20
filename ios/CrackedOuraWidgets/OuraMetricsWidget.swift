@@ -35,7 +35,7 @@ struct OuraMetricsProvider: TimelineProvider {
     }
 
     private func fetchLiveMetrics() async -> WidgetMetricsSnapshot? {
-        let baseURL = LocalConfig.workerURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let baseURL = DeviceSettings.workerURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !baseURL.isEmpty else { return nil }
         let tzMinutes = -TimeZone.current.secondsFromGMT() / 60
         guard let url = URL(string: "\(baseURL)/api/state?tz=\(tzMinutes)") else { return nil }
@@ -43,8 +43,8 @@ struct OuraMetricsProvider: TimelineProvider {
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
         req.setValue("CrackedOura-Widget/1.0", forHTTPHeaderField: "User-Agent")
-        if !LocalConfig.syncToken.isEmpty {
-            req.setValue("Bearer \(LocalConfig.syncToken)", forHTTPHeaderField: "Authorization")
+        if !DeviceSettings.syncToken.isEmpty {
+            req.setValue("Bearer \(DeviceSettings.syncToken)", forHTTPHeaderField: "Authorization")
         }
 
         do {
@@ -80,7 +80,7 @@ struct OuraMetricsWidget: Widget {
             OuraMetricsWidgetView(entry: entry)
         }
         .configurationDisplayName("Oura Daily Vitals")
-        .description("Resting heart rate, active calories burned, and daily steps from your Oura Ring 4.")
+        .description("Resting heart rate, active calories burned, and daily steps from your Oura Ring.")
         .supportedFamilies([
             .systemSmall,
             .systemMedium,
@@ -276,7 +276,7 @@ struct OuraMetricsWidgetView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Oura Ring 4")
+                    Text("Oura Ring")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(textPrimary)
                     Text("Updated \(entry.metrics.updatedAt.formatted(date: .omitted, time: .shortened))")

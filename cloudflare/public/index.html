@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Oura Ring 4 · Personal Health Dashboard</title>
+  <title>Oura Ring · Personal Health Dashboard</title>
   <style>
     :root {
       --bg: #f6f7f9;
@@ -920,17 +920,31 @@
       color: var(--faint);
       font-size: 13px;
     }
+    #periodReport { margin: 0 0 20px; }
+    #periodReport summary { cursor:pointer; padding:16px 22px; }
+    #periodReport summary span { margin-left:8px; }
+    .report-controls { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:14px; }
+    .report-controls select { font:inherit; color:var(--text); background:var(--surface-subtle);
+      border:1px solid var(--border-strong); border-radius:9px; padding:8px; }
+    #periodReport table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums;
+      font-size:13px; text-align:right; white-space:nowrap; }
+    #periodReport th, #periodReport td { padding:9px 10px; border-bottom:1px solid var(--border); }
+    #periodReport th:first-child { text-align:left; }
+    #periodReport thead { color:var(--muted); }
+    #periodReport tbody tr:first-child { color:var(--emerald); font-weight:600; background:var(--emerald-soft); }
+    #periodReport .card-note { margin-bottom:0; }
   </style>
 </head>
 <body>
   <div class="app">
+    <div id="cloudNotice" role="status" hidden style="margin-bottom:16px;padding:12px 16px;background:var(--amber-soft);border-radius:12px;color:var(--text-2)"></div>
     <header class="topbar">
       <div class="identity">
-        <div class="ring-3d-wrap" aria-label="Rotating 3D Oura Ring 4">
+        <div class="ring-3d-wrap" aria-label="Rotating 3D Oura Ring">
           <canvas id="ring3d" width="104" height="104"></canvas>
         </div>
         <div>
-          <h1>Oura Ring 4</h1>
+          <h1>Oura Ring</h1>
           <div id="profileLine" class="profile-line">195 lbs · 6'1" · Local Bluetooth Sync</div>
         </div>
       </div>
@@ -1045,6 +1059,27 @@
       </div>
     </section>
 
+    <details class="card" id="periodReport">
+      <summary class="card-title">Trend report <span class="card-note">7 or 30 days</span></summary>
+      <div class="card-body">
+        <div class="report-controls">
+          <select id="reportDays" aria-label="Report length">
+            <option value="7">7 days</option><option value="30">30 days</option>
+          </select>
+          <span class="card-note" id="reportStatus" role="status"></span>
+        </div>
+        <div style="overflow-x:auto" tabindex="0" role="region" aria-label="Daily health trends">
+          <table id="reportTable" hidden>
+            <thead><tr><th>Day</th><th>Est. sleep</th><th>HRV (ms)</th><th>Low HR</th>
+              <th>Breaths/min</th><th>Est. steps</th><th>Active kcal</th></tr></thead>
+            <tbody id="reportRows"></tbody>
+          </table>
+        </div>
+        <p class="card-note">Averages exclude missing values. Partial days (*) are excluded from activity averages.
+          A tilde (~) marks breathing estimated from beat intervals.</p>
+      </div>
+    </details>
+
     <!-- Workouts & Retroactive Activity Tagging -->
     <section id="activitiesSection" class="activities-section">
       <div class="card">
@@ -1113,7 +1148,7 @@
         </div>
         <div class="card-body">
           <div id="sleepBody">
-            <div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>
+            <div class="empty" style="padding:20px 12px">Wear the ring overnight and sync in the morning. Sleep stages are estimates. Breathing may be estimated from overnight beat intervals. Oxygen requires a ring reading.</div>
           </div>
           <div class="sleep-metrics">
             <div>
@@ -1133,7 +1168,7 @@
               <div id="valSleepHrv" class="sm-v">—</div>
             </div>
             <div>
-              <div class="sm-k">Respiratory Rate</div>
+              <div class="sm-k" id="breathLabel">Respiratory Rate</div>
               <div id="valBreath" class="sm-v">—</div>
             </div>
             <div>
@@ -1174,7 +1209,7 @@
       </div>
       <div class="hl-cell">
         <div class="hl-k">Ring Firmware</div>
-        <div id="hlFirmware" class="hl-v">v2.7.0</div>
+        <div id="hlFirmware" class="hl-v">—</div>
       </div>
     </section>
   </div>
@@ -1331,16 +1366,135 @@
       return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
     }
 
-    async function loadDate(dateStr) {
+    let reportController;
+    let reportKey;
+    const reportFields = ['sleep', 'hrv', 'lowHr', 'breathing', 'steps', 'active'];
+    function reportRow(label, values) {
+      const row = document.createElement('tr');
+      const title = document.createElement('th');
+      title.scope = 'row';
+      title.textContent = label;
+      row.append(title);
+      for (const name of reportFields) {
+        const value = values[name];
+        const cell = document.createElement('td');
+        if (!Number.isFinite(value)) cell.textContent = '—';
+        else if (name === 'sleep') {
+          const minutes = Math.round(value);
+          cell.textContent = Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
+        } else if (name === 'breathing') {
+          cell.textContent = (values.breathSource === 'ibi-estimate' ? '~' : '') + value.toFixed(1);
+        } else cell.textContent = Math.round(value).toLocaleString();
+        row.append(cell);
+      }
+      return row;
+    }
+
+    async function updateReport() {
+      if (!$('periodReport').open || !latestSnap) {
+        reportController?.abort();
+        reportKey = null;
+        return;
+      }
+      const {selectedDate: end, availableDates, allTimeEvents} = latestSnap.summary;
+      const days = Number($('reportDays').value);
+      const key = [end, days, allTimeEvents].join('/');
+      if (reportKey === key) return;
+      reportKey = key;
+      reportController?.abort();
+      reportController = new AbortController();
+      const {signal} = reportController;
+      const status = $('reportStatus');
+      const table = $('reportTable');
+      table.hidden = true;
+      const dates = Array.from({length:days}, (_,i) => shiftDateStr(end, -i));
+      const span = dates.at(-1) + ' – ' + end;
+      const queue = dates.filter(day => availableDates.includes(day));
+      const byDay = new Map();
+      const total = queue.length;
+      status.textContent = 'Loading ' + span + '…';
+      async function readDay() {
+        while (queue.length && !signal.aborted) {
+          const date = queue.shift();
+          const tz = new Date(date + 'T12:00:00').getTimezoneOffset();
+          const res = await fetch('/api/state?view=report&date=' + date + '&tz=' + tz, {signal});
+          if (!res.ok) throw new Error('Report unavailable');
+          const point = await res.json();
+          if (point.date !== date) throw new Error('Unexpected report date');
+          if (point.hasData) byDay.set(date, point);
+          if (!signal.aborted) status.textContent = 'Loading ' + (total - queue.length) + ' of ' + total + ' days…';
+        }
+      }
+      try {
+        await Promise.all([readDay(), readDay()]);
+        if (signal.aborted) return;
+        const points = [...byDay.values()];
+        const average = {};
+        for (const field of reportFields) {
+          const activity = field === 'steps' || field === 'active';
+          const rows = points.filter(p => Number.isFinite(p[field]) && !(activity && p.partial));
+          average[field] = rows.length ? rows.reduce((sum,p) => sum + p[field], 0) / rows.length : null;
+        }
+        if (points.some(p => p.breathSource === 'ibi-estimate')) average.breathSource = 'ibi-estimate';
+        const rows = dates.map(date => {
+          const p = byDay.get(date);
+          return reportRow(date + (p?.partial ? ' *' : ''), p ?? {});
+        });
+        $('reportRows').replaceChildren(reportRow('Average', average), ...rows);
+        status.textContent = span + ' · ' + points.length + ' of ' + days + ' days recorded';
+        table.hidden = !points.length;
+      } catch {
+        if (!signal.aborted) {
+          reportController.abort();
+          status.textContent = 'Report unavailable. Reopen the report to retry.';
+        }
+      }
+    }
+    $('periodReport').addEventListener('toggle', updateReport);
+    $('reportDays').addEventListener('change', updateReport);
+
+    let nextRefresh = 0;
+    let lastFullRefresh = 0;
+    let requestSequence = 0;
+    async function loadDate(dateStr, automatic = false) {
+      const sequence = ++requestSequence;
       const today = latestSnap?.today;
       selectedDate = (dateStr && dateStr !== today) ? dateStr : null;
       const tz = new Date().getTimezoneOffset();
       const url = selectedDate
         ? `/api/state?date=${encodeURIComponent(selectedDate)}&tz=${tz}`
         : `/api/state?tz=${tz}`;
-      const res = await fetch(url);
-      const snap = await res.json();
-      render(snap);
+      const since = automatic && !selectedDate && Date.now() - lastFullRefresh < 1800000
+        && latestSnap?.summary?.selectedDate === latestSnap?.today && latestSnap?.ring?.lastSyncAt;
+      const notice = $('cloudNotice');
+      nextRefresh = Date.now() + 120000;
+      try {
+        const res = await fetch(url + (since ? '&since=' + since : ''));
+        if (sequence !== requestSequence) return;
+        if (res.status === 204) {
+          notice.hidden = true;
+          return;
+        }
+        const snap = await res.json();
+        if (sequence !== requestSequence) return;
+        if (res.status === 503 && snap.error === 'D1_DAILY_LIMIT') {
+          nextRefresh = snap.resetAt + 5000;
+          const reset = new Date(snap.resetAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+          notice.textContent = 'Cloudflare’s daily database limit was reached. Automatic refresh resumes at ' + reset + '.';
+          notice.hidden = false;
+          if (!latestSnap) $('syncText').textContent = 'Cloud refresh paused';
+          return;
+        }
+        if (!res.ok) throw new Error('Refresh failed');
+        notice.hidden = true;
+        lastFullRefresh = Date.now();
+        render(snap);
+      } catch {
+        if (sequence !== requestSequence) return;
+        notice.textContent = 'Unable to refresh the dashboard. Check your connection or reload to sign in again.';
+        notice.hidden = false;
+        if (!latestSnap) $('syncText').textContent = 'Cloud unavailable';
+      }
     }
 
     function formatAge(ts) {
@@ -1712,6 +1866,7 @@
     function render(snap) {
       if (!snap) return;
       latestSnap = snap;
+      updateReport();
       const r = snap.ring;
       const sum = snap.summary;
       const prof = snap.profile || { weightLbs: 195, heightFeet: 6, heightInches: 1 };
@@ -1803,7 +1958,7 @@
 
       if (sum.hrvRmssd !== null && sum.hrvRmssd !== undefined) {
         $('valHrv').innerHTML = `${sum.hrvRmssd}<span class="kpi-unit">ms</span>`;
-        $('subHrv').textContent = sum.hrvRmssd >= 50 ? 'Strong parasympathetic balance' : 'Normal beat-to-beat variability';
+        $('subHrv').textContent = 'Heart rate variability · RMSSD';
       } else {
         $('valHrv').textContent = '—';
         $('subHrv').textContent = 'Beat-to-beat variability';
@@ -1836,14 +1991,14 @@
       }
       if (r.advFlags) {
         if (r.advFlags.onCharger) {
-          $('dockChip').textContent = r.advFlags.fullyCharged ? 'Charged' : 'Charging';
+          $('dockChip').textContent = r.advFlags.fullyCharged ? 'Charged' : 'On charger';
           $('dockChip').className = 'chip green';
         } else {
-          $('dockChip').textContent = 'On Finger';
+          $('dockChip').textContent = 'Off charger';
           $('dockChip').className = 'chip';
         }
       } else if (isConn) {
-        $('dockChip').textContent = 'On Finger';
+        $('dockChip').textContent = 'Off charger';
         $('dockChip').className = 'chip';
       }
 
@@ -1854,6 +2009,9 @@
 
       // Overnight & Sleep (Hypnogram + Score + Recovery Vitals)
       $('valSpo2').textContent = sum.spo2Avg ? `${sum.spo2Avg}%` : '—';
+      const derivedBreath = sum.breathSource === 'ibi-estimate';
+      $('breathLabel').textContent = derivedBreath ? 'Est. breathing rate' : 'Respiratory Rate';
+      $('valBreath').title = derivedBreath ? `Experimental estimate from ${sum.breathWindows} 90-second windows of overnight beat intervals` : '';
       $('valBreath').textContent = sum.breathAvg ? `${sum.breathAvg}/m` : '—';
       if (sum.sleep) {
         const sl = sum.sleep;
@@ -1936,7 +2094,7 @@
         $('valSleepHrv').textContent = '—';
         $('sleepStatusChip').textContent = 'Overnight';
         $('sleepStatusChip').className = 'chip';
-        $('sleepBody').innerHTML = '<div class="empty" style="padding:20px 12px">Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.</div>';
+        $('sleepBody').innerHTML = '<div class="empty" style="padding:20px 12px">Wear the ring overnight and sync in the morning. Sleep stages are estimates. Breathing may be estimated from overnight beat intervals. Oxygen requires a ring reading.</div>';
       }
 
       // Workouts & Retroactive Activity Tagging
@@ -1973,12 +2131,12 @@
       $('hlVigorous').textContent = vigSec >= 60 ? `${(vigSec / 60).toFixed(1)} min` : `${vigSec} sec`;
       $('hlActive').textContent = `${activeMin} min`;
       $('hlRestingHr').textContent = sum.heartRate?.resting ? `${sum.heartRate.resting} bpm` : '—';
-      $('hlFirmware').textContent = `v${r.version?.firmware || '2.7.0'}`;
+      $('hlFirmware').textContent = r.version?.firmware ? `v${r.version.firmware}` : '—';
     }
 
     let ringLive = false;
 
-    // Photorealistic WebGL Raymarched Brushed Titanium Oura Ring 4
+    // Photorealistic WebGL Raymarched Brushed Titanium Oura Ring
     (function initRing3D() {
       const canvas = $('ring3d');
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
@@ -2026,7 +2184,7 @@
           return p;
         }
 
-        // Exact Oura Ring 4 SDF (25% slimmer band profile, beveled rims, subtle outer alignment dimple)
+        // Exact Oura Ring SDF (25% slimmer band profile, beveled rims, subtle outer alignment dimple)
         float sdRing(vec3 p) {
           float r = length(p.xz);
           vec2 q = abs(vec2(r - 0.76, p.y)) - vec2(0.066, 0.19);
@@ -2511,15 +2669,17 @@
     });
     $('btnToday').addEventListener('click', () => loadDate(null));
 
-    // Load immediately on page load and refresh every 20s from Cloudflare D1
-    loadDate(null);
+    // Poll only while viewing today. An unchanged ring usually needs one
+    // indexed status lookup. Full refreshes also pick up edits from other clients.
+    function refreshIfDue() {
+      if (!document.hidden && !selectedDate && Date.now() >= nextRefresh) loadDate(null, true);
+    }
+    document.addEventListener('visibilitychange', refreshIfDue);
+    refreshIfDue();
     setInterval(() => {
-      loadDate(selectedDate);
-    }, 20000);
-
-    setInterval(() => {
-      if (latestSnap) render(latestSnap);
-    }, 5000);
+      refreshIfDue();
+      if (!document.hidden && latestSnap) render(latestSnap);
+    }, 10000);
   </script>
 </body>
 </html>

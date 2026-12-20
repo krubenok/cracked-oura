@@ -1,3 +1,5 @@
+import { unpackRing5, unpackIbis, estimateBreathing, type BeatPacket } from './ring5.ts';
+
 export interface RawEventRow {
   tag: string;
   ring_ts: number;
@@ -162,6 +164,7 @@ export function decodeDaySummary(
   maxRingTs: number,
   allTimeEvents: number,
   options?: {
+    ring5?: boolean;
     fullSeries?: boolean;
     ringBootMs?: number | null;
     prevEveningRows?: RawEventRow[];
@@ -170,6 +173,8 @@ export function decodeDaySummary(
     priorSleepNights?: number;
   }
 ) {
+  const packedMotion: Array<{ts: number; level: number}> = [];
+  const packedTemperature: Array<{ts: number; celsius: number}> = [];
   const tagCounts: Record<string, number> = {};
   const tempSeries: Array<{ ringTs: number; ts: number; t1: number; t2: number; t3: number; maxC: number; maxF: number }> = [];
   const motionEvents: Array<{
@@ -189,9 +194,11 @@ export function decodeDaySummary(
   const allIbis: number[] = [];
   const hrvSamples: number[] = [];
   const spo2Samples: number[] = [];
+  const beatPackets: BeatPacket[] = [];
   const breathSamples: number[] = [];
   const sleepPhaseCounts = { deep: 0, light: 0, rem: 0, awake: 0 };
   let sleepDurationMin = 0;
+  let bedPeriod: {start: number; end: number} | undefined;
   const overnightVitals: Array<{ ts: number; bpm: number; hrv: number }> = [];
   const sleepPeriodRecords: Array<{ ts: number; motion: number; sleepState: number; hr: number; breath: number }> = [];
 
@@ -238,7 +245,9 @@ export function decodeDaySummary(
         : row.event_time_ms;
       if (eventMs < sleepWindowStartMs || eventMs >= selectedMidnightMs) continue;
 
-      if (tag === 0x5d && payload.length >= 2 && payload.length % 2 === 0) {
+      if (options?.ring5 && tag === 0x60 && payload.length === 14) {
+        beatPackets.push({ ts: eventMs, intervals: unpackIbis(payload) });
+      } else if (tag === 0x5d && payload.length >= 2 && payload.length % 2 === 0) {
         const pairCount = payload.length / 2;
         for (let i = 0; i < payload.length; i += 2) {
           const pairIdx = i / 2;
@@ -280,6 +289,12 @@ export function decodeDaySummary(
       ? ringBootMs + row.ring_ts * 100
       : row.event_time_ms;
 
+    if (options?.ring5 && (tag === 0x6b || tag === 0x75)) {
+      const packed = unpackRing5(tag, payload, eventMs);
+      if (packed?.kind === 'motion') packedMotion.push(...packed.samples);
+      if (packed?.kind === 'temperature') packedTemperature.push(...packed.samples);
+      continue;
+    }
     if (tag === 0x45 && payload.length >= 2) {
       // ASCII state-transition events (e.g. "chg. stopped", "hr enable", "orientation")
       const ascii = Array.from(payload.subarray(1))
@@ -294,7 +309,9 @@ export function decodeDaySummary(
       const t1 = readUInt16LE(payload, 0) / 100;
       const t2 = readUInt16LE(payload, 2) / 100;
       const t3 = readUInt16LE(payload, 4) / 100;
-      const maxC = Math.max(t1, t2, t3);
+      // On Ring 5, channel one tracks the independent 0x75 temperature
+      // series. Keep the historical field names for installed clients.
+      const maxC = options?.ring5 ? t1 : Math.max(t1, t2, t3);
       const maxF = (maxC * 9) / 5 + 32;
       // Reject off-finger / cold ambient readings (< 85°F) and impossible spikes (> 106°F)
       if (maxF >= 85.0 && maxF <= 106.0) {
@@ -333,10 +350,12 @@ export function decodeDaySummary(
       if (rhythmicGait || highIntensity > 0) activeSeconds += motionSeconds;
       if (estMet > peakMet) peakMet = estMet;
     } else if (tag === 0x50 && payload.length >= 2) {
+      // The ring timestamps the end of the minute array. Forward projection
+      // placed earlier samples in the future after a delayed Ring 5 sync.
       for (let i = 1; i < payload.length; i++) {
         const b = payload[i];
         const m = Number((b < 0x80 ? b * 0.1 : 12.8 + (b - 128) * 0.2).toFixed(2));
-        activityMets.push({ ringTs: row.ring_ts, ts: eventMs + (i - 1) * 60000, met: m });
+        activityMets.push({ ringTs: row.ring_ts, ts: eventMs - (payload.length - 1 - i) * 60000, met: m });
         if (m > peakMet) peakMet = m;
       }
     } else if (tag === 0x80 && payload.length >= 2) {
@@ -369,15 +388,8 @@ export function decodeDaySummary(
         }
       }
     } else if (tag === 0x60 && payload.length === 14) {
-      const b = payload;
-      const rawIbis = [
-        (b[6] & 1) | (b[0] << 3) | ((b[12] >> 5) & 6),
-        (b[7] & 1) | (b[1] << 3) | ((b[12] >> 3) & 6),
-        (b[8] & 1) | (b[2] << 3) | ((b[12] >> 1) & 6),
-        (b[9] & 1) | (b[3] << 3) | ((b[12] & 3) << 1),
-        (b[10] & 1) | (b[4] << 3) | ((b[13] >> 5) & 6),
-        (b[11] & 1) | (b[5] << 3) | ((b[13] >> 3) & 6),
-      ];
+      const rawIbis = unpackIbis(payload);
+      if (options?.ring5 && eventMs < sleepWindowEndMs) beatPackets.push({ts: eventMs, intervals: rawIbis});
       const validRawBpms: number[] = [];
       for (const ibi of rawIbis) {
         if (ibi >= 340 && ibi <= 1450) {
@@ -463,7 +475,17 @@ export function decodeDaySummary(
     } else if (tag === 0x76 && payload.length >= 8) {
       const startDs = readUInt32LE(payload, 0);
       const endDs = readUInt32LE(payload, 4);
-      sleepDurationMin += Math.round(Math.max(0, endDs - startDs) / 600);
+      if (options?.ring5) {
+        // The finalized bedtime period may arrive hours after the last HRV pair.
+        const start = eventMs + (startDs - row.ring_ts) * 100;
+        const end = eventMs + (endDs - row.ring_ts) * 100;
+        if (endDs <= row.ring_ts && end > start && start >= sleepWindowStartMs && end <= sleepWindowEndMs &&
+            (!bedPeriod || end-start > bedPeriod.end-bedPeriod.start)) {
+          bedPeriod = {start, end};
+        }
+      } else {
+        sleepDurationMin += Math.round(Math.max(0, endDs - startDs) / 600);
+      }
     } else if (tag === 0x6a && payload.length >= 10) {
       const motionCount = payload[6];
       const sleepState = readInt8(payload, 7);
@@ -522,7 +544,7 @@ export function decodeDaySummary(
   const spo2Avg = spo2Samples.length > 0
     ? Number((spo2Samples.reduce((a, b) => a + b, 0) / spo2Samples.length).toFixed(1))
     : null;
-  const breathAvg = breathSamples.length > 0
+  const reportedBreath = breathSamples.length > 0
     ? Number((breathSamples.reduce((a, b) => a + b, 0) / breathSamples.length).toFixed(1))
     : null;
 
@@ -577,21 +599,22 @@ export function decodeDaySummary(
     })[0] || [];
 
   // Similarly cluster 0x5d overnight vitals if no 0x6a cluster exists
+  const bounds = primarySleepRecords.length ? undefined : bedPeriod;
   const primaryVitals = primarySleepRecords.length > 0
     ? overnightVitals.filter(
         (v) =>
           v.ts >= primarySleepRecords[0].ts - 15 * 60000 &&
           v.ts <= primarySleepRecords[primarySleepRecords.length - 1].ts + 15 * 60000
       )
-    : overnightVitals;
+    : bounds ? overnightVitals.filter(v => v.ts >= bounds.start && v.ts <= bounds.end) : overnightVitals;
 
   if (primarySleepRecords.length >= 20 || primaryVitals.length >= 6) {
     const bedtimeMs = primarySleepRecords.length > 0
       ? primarySleepRecords[0].ts
-      : primaryVitals[0].ts;
+      : bounds?.start ?? primaryVitals[0].ts;
     const wakeTimeMs = primarySleepRecords.length > 0
       ? primarySleepRecords[primarySleepRecords.length - 1].ts
-      : primaryVitals[primaryVitals.length - 1].ts;
+      : bounds?.end ?? primaryVitals[primaryVitals.length - 1].ts;
     const totalSpanMs = Math.max(5 * 60000, wakeTimeMs - bedtimeMs);
     const timeInBedMin = Math.max(5, Math.round(totalSpanMs / 60000));
 
@@ -625,7 +648,7 @@ export function decodeDaySummary(
     // Group primary 0x6a and 0x5d into 5-minute sleep epochs across [bedtimeMs, wakeTimeMs]
     const epochMs = 5 * 60000;
     const startBucket = Math.floor(bedtimeMs / epochMs) * epochMs;
-    const endBucket = Math.floor(wakeTimeMs / epochMs) * epochMs;
+    const endBucket = Math.floor((wakeTimeMs - (bounds ? 1 : 0)) / epochMs) * epochMs;
     const motionByBucket = new Map<number, { motionSum: number; asleepCount: number; total: number; breathVals: number[]; hrVals: number[] }>();
     for (const r of primarySleepRecords) {
       const k = Math.floor(r.ts / epochMs) * epochMs;
@@ -698,6 +721,14 @@ export function decodeDaySummary(
       }
     }
 
+    if (bounds) {
+      // Count only the part of the first and last five-minute epochs in bed.
+      const leading = Math.round((bedtimeMs - startBucket) / 60000);
+      const trailing = hypnogram.length * 5 - timeInBedMin - leading;
+      stageMins[hypnogram[0].stage] -= leading;
+      stageMins[hypnogram[hypnogram.length - 1].stage] -= trailing;
+      hypnogram[0].ts = bedtimeMs;
+    }
     const durationMin = stageMins.deep + stageMins.light + stageMins.rem;
     const accountedTimeInBedMin = durationMin + stageMins.awake;
     const efficiencyPct = Math.max(0, Math.min(100, Math.round((durationMin / Math.max(5, accountedTimeInBedMin)) * 100)));
@@ -711,7 +742,9 @@ export function decodeDaySummary(
       if (pt.stage === 'awake') leadingAwakeEpochs += 1;
       else break;
     }
-    const alignedLatencyMin = leadingAwakeEpochs > 0 ? leadingAwakeEpochs * 5 : Math.max(5, latencyMin);
+    const alignedLatencyMin = leadingAwakeEpochs > 0
+      ? Math.min(timeInBedMin, leadingAwakeEpochs * 5 - (bounds ? Math.round((bedtimeMs - startBucket) / 60000) : 0))
+      : Math.max(5, latencyMin);
 
     // Oura-style Sleep Score (0 – 100)
     const durScore = Math.min(1, durationMin / 450) * 35; // 7h30m = full 35 pts
@@ -771,6 +804,13 @@ export function decodeDaySummary(
       };
     }
   }
+
+  const breathing = reportedBreath === null && options?.ring5 && sleep?.bedtimeMs != null && sleep.wakeTimeMs != null
+    ? estimateBreathing(beatPackets.sort((a, b) => a.ts - b.ts), sleep.bedtimeMs, sleep.wakeTimeMs)
+    : null;
+  const breathAvg = reportedBreath ?? breathing?.rate ?? null;
+  const breathSource = reportedBreath !== null ? 'ring' : breathing ? 'ibi-estimate' : null;
+
 
   // Also detect any evening sleep onset (>= 8:00 PM on selectedDate) so daytime HR/zones exclude evening sleep
   const eveningSleepStart = (() => {
@@ -891,7 +931,10 @@ export function decodeDaySummary(
   const restingKcal = Math.round((bmrDailyKcal / 24) * elapsedHours);
   const activeKcal = Math.round(activeKcalPerKg * profile.weightKg);
   const totalKcal = restingKcal + activeKcal;
-  const motionCoveragePct = Math.min(100, Math.round(((motionEvents.length * 0.5) / Math.max(1, elapsedHours * 60)) * 100));
+  // Ring 5 emits detailed 0x47 events only for moving windows. Count
+  // quiet 0x6b windows as coverage without inventing activity or steps.
+  const quietWindows = packedMotion.filter(m => m.level === 0 && m.ts >= selectedMidnightMs && m.ts < dayEndMs).length;
+  const motionCoveragePct = Math.min(100, Math.round((((motionEvents.length + quietWindows) * 0.5) / Math.max(1, elapsedHours * 60)) * 100));
 
   // Nightly sleep-only median skin temp (>= 85°F on-finger readings only)
   const sleepTemps = sleep?.bedtimeMs != null && sleep?.wakeTimeMs != null
@@ -1315,10 +1358,14 @@ export function decodeDaySummary(
     hrvRmssd: readinessHrv,
     spo2Avg,
     breathAvg,
+    breathSource,
+    breathWindows: breathing?.windows ?? null,
     sleep,
     latestTemp,
     nightlyMedianTempF,
     tempSeries: full ? tempSeries : tempSeries.slice(-160),
+    packedMotion: full ? packedMotion : packedMotion.slice(-240),
+    packedTemperature: full ? packedTemperature : packedTemperature.slice(-240),
     motionCount: motionEvents.length,
     motionCoveragePct,
     isPartialDay: isTodaySelected || elapsedHours < 18 || motionCoveragePct < 70,

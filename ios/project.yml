@@ -13,6 +13,7 @@ packages:
 
 settings:
   base:
+    OURA_BUNDLE_ID: com.fullsend.crackedoura
     SWIFT_VERSION: "5.10"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     MARKETING_VERSION: "1.0.0"
@@ -29,23 +30,28 @@ targets:
     info:
       path: CrackedOura/Info.plist
       properties:
+        OuraKeychainGroup: $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).shared
         CFBundleDisplayName: "Oura Local"
-        NSBluetoothAlwaysUsageDescription: "Connects directly to your Oura Ring 4 over Bluetooth to sync heart rate, steps, calories, temperature, and sleep data."
+        NSBluetoothAlwaysUsageDescription: "Connects directly to your Oura Ring over Bluetooth to sync heart rate, steps, calories, temperature, and sleep data."
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         UIBackgroundModes:
           - bluetooth-central
           - fetch
         BGTaskSchedulerPermittedIdentifiers:
-          - com.fullsend.crackedoura.refresh
+          - $(OURA_BUNDLE_ID).refresh
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     entitlements:
       path: CrackedOura/CrackedOura.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+          - $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fullsend.crackedoura
+        PRODUCT_BUNDLE_IDENTIFIER: $(OURA_BUNDLE_ID)
         PRODUCT_NAME: CrackedOura
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         CODE_SIGN_STYLE: Automatic
@@ -66,14 +72,19 @@ targets:
     info:
       path: CrackedOuraWidgets/Info.plist
       properties:
+        OuraKeychainGroup: $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).shared
         CFBundleDisplayName: "Oura Widgets"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: CrackedOuraWidgets/CrackedOuraWidgets.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+          - $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fullsend.crackedoura.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(OURA_BUNDLE_ID).widgets
         PRODUCT_NAME: CrackedOuraWidgets
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES

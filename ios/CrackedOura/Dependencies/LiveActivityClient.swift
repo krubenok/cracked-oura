@@ -26,7 +26,7 @@ extension LiveActivityClient: DependencyKey {
             } else {
                 do {
                     _ = try Activity.request(
-                        attributes: OuraLiveActivityAttributes(ringName: "Oura Ring 4"),
+                        attributes: OuraLiveActivityAttributes(ringName: "Oura Ring"),
                         content: content,
                         pushType: nil
                     )

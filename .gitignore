@@ -3,6 +3,7 @@ cloudflare/node_modules/
 .wrangler/
 cloudflare/.wrangler/
 ble-scanner
+.build/
 oura-key.json
 oura-profile.json
 oura-events.jsonl

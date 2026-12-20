@@ -754,7 +754,7 @@ struct ChartsSectionView: View {
                     }
                 }
             } else {
-                Text("Wear your ring overnight to automatically capture Sleep Stages, Blood Oxygen (SpO2), and Respiratory Rate.")
+                Text("Wear the ring overnight and sync in the morning. Sleep stages are estimates. Breathing may be estimated from overnight beat intervals. Oxygen requires a ring reading.")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textMuted)
             }
@@ -765,7 +765,7 @@ struct ChartsSectionView: View {
                 overnightMetric("Sleep", value: summary.sleep.map { formatSleepMinutes($0.durationMin) } ?? "—")
                 overnightMetric("Efficiency", value: summary.sleep?.efficiencyPct.map { "\($0)%" } ?? "—")
                 overnightMetric("Overnight HRV", value: summary.sleep?.avgHrvMs.map { "\($0) ms" } ?? "—")
-                overnightMetric("Respiratory", value: summary.breathAvg.map { String(format: "%.1f/m", $0) } ?? "—")
+                overnightMetric(summary.breathSource == "ibi-estimate" ? "Est. breathing" : "Respiratory", value: summary.breathAvg.map { String(format: "%.1f/m", $0) } ?? "—")
                 overnightMetric("Lowest HR", value: summary.sleep?.lowestHrBpm.map { "\($0) bpm" } ?? "—")
                 overnightMetric("Blood Oxygen", value: summary.spo2Avg.map { String(format: "%.1f%%", $0) } ?? "—")
             }

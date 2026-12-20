@@ -3,6 +3,10 @@ import SwiftUI
 
 struct SettingsSheetView: View {
     @Bindable var store: StoreOf<AppFeature>
+    @AppStorage("refreshSchedule") private var refreshSchedule = "No refresh requested yet"
+    @AppStorage("refreshOutcome") private var refreshOutcome = "No background run recorded"
+    @AppStorage("checkRingFeatures") private var checkRingFeatures = false
+    @AppStorage("ringFeatureModes") private var ringFeatureModes = ""
     @State private var weightLbs: Double = 195
     @State private var heightFeet: Int = 6
     @State private var heightInches: Int = 1
@@ -32,6 +36,13 @@ struct SettingsSheetView: View {
                     .foregroundStyle(Theme.emerald)
                 }
 
+                Section("Background sync") {
+                    Text(refreshSchedule)
+                    Text(refreshOutcome)
+                    Text("iOS decides when to run background refresh. Reopening the app after a minute also triggers a sync.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
                 Section("Live Activity & Widgets") {
                     Toggle(
                         "Pin Live Activity (Lock Screen & Dynamic Island)",
@@ -41,6 +52,17 @@ struct SettingsSheetView: View {
                         )
                     )
                     .tint(Theme.emerald)
+                }
+
+                if store.ring?.version?.firmware == "2.2.14" && !store.ringAuthKeyHex.isEmpty {
+                    Section("Ring sensor modes") {
+                        Toggle("Read modes on next sync", isOn: $checkRingFeatures)
+                        if !ringFeatureModes.isEmpty {
+                            Text(ringFeatureModes).font(.caption.monospacedDigit())
+                        }
+                        Text("These modes describe the last sensor configuration check. They do not establish whether a measurement was recorded.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("Cloudflare Sync & Ring Security") {

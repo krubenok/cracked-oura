@@ -549,7 +549,7 @@ struct ReadinessDetailView: View {
                 recoveryCell("Lowest HR Nadir", sleep.lowestHrBpm.map { "\($0) bpm" } ?? "—", sleep.lowestHrDate.map { $0.formatted(date: .omitted, time: .shortened) })
                 recoveryCell("Overnight HRV", sleep.avgHrvMs.map { "\($0) ms" } ?? "—", sleep.peakHrvMs.map { "Peak \($0) ms" })
                 recoveryCell("Sleep Score", sleep.score.map { "\($0) / 100" } ?? "—", sleep.scoreStatus)
-                recoveryCell("Respiratory Rate", summary.breathAvg.map { String(format: "%.1f /min", $0) } ?? "—", sleep.efficiencyPct.map { "\($0)% efficiency" })
+                recoveryCell(summary.breathSource == "ibi-estimate" ? "Est. breathing rate" : "Respiratory Rate", summary.breathAvg.map { String(format: "%.1f /min", $0) } ?? "—", sleep.efficiencyPct.map { "\($0)% efficiency" })
             }
         }
         .editorialCard()
@@ -903,7 +903,7 @@ struct SleepDetailView: View {
                 vitalCell("Time in Bed", sl.timeInBedMin.map { formatMin($0) } ?? "—")
                 vitalCell("Sleep Latency", sl.latencyMin.map { "\($0) min" } ?? "—")
                 vitalCell("Restfulness", sl.restfulnessPct.map { "\($0)%" } ?? "—")
-                vitalCell("Respiratory Rate", summary.breathAvg.map { String(format: "%.1f /min", $0) } ?? "—")
+                vitalCell(summary.breathSource == "ibi-estimate" ? "Est. breathing rate" : "Respiratory Rate", summary.breathAvg.map { String(format: "%.1f /min", $0) } ?? "—")
                 vitalCell("Avg Overnight HR", sl.avgHrBpm.map { "\($0) bpm" } ?? "—")
                 vitalCell("Blood Oxygen", summary.spo2Avg.map { String(format: "%.1f%%", $0) } ?? "—")
             }

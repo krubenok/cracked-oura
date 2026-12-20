@@ -1,3 +1,5 @@
+import { decodeDaySummary } from './cloudflare/src/decoder.ts';
+import { unpackRing5 } from './cloudflare/src/ring5.ts';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,7 +10,16 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4173);
-const SCANNER_BIN = path.join(__dirname, 'ble-scanner');
+const SCANNER_BIN = path.join(__dirname, fs.existsSync(path.join(__dirname, '.build/ble-scanner')) ? '.build/ble-scanner' : 'ble-scanner');
+const [mode, frame, ...extra] = process.argv.slice(2);
+const pair = mode === '--pair';
+const once = pair || mode === '--sync';
+if (mode && (!once || extra.length || ((pair || frame !== undefined) && !/^b20204[0-9a-f]{4}01$/.test(frame ?? '')))) {
+  throw new Error('Usage: node server.mjs [--pair FRAME | --sync [FRAME]]');
+}
+if (pair && !(parseInt(frame.slice(6, 8), 16) & 1)) throw new Error('Ring is not advertising pairing mode');
+if (mode === '--sync' && frame && (parseInt(frame.slice(6, 8), 16) & 1)) throw new Error('Ring is not paired');
+const OURA_SERVICE = '98ED0001-A541-11E4-B6A0-0002A5D5C51B';
 const INDEX_HTML = path.join(__dirname, 'index.html');
 const KEY_FILE = path.join(__dirname, 'oura-key.json');
 const EVENTS_LOG = path.join(__dirname, 'oura-events.jsonl');
@@ -28,47 +39,50 @@ function loadCloudflareSyncConfig() {
 }
 
 const CF_SYNC = loadCloudflareSyncConfig();
+// Forward only sensor records understood by the dashboard. Boot diagnostics,
+// serial numbers, opaque telemetry and the radio address stay on the Mac.
+const SENSOR_TAGS = new Set([
+  '0x46','0x47','0x4b','0x4e','0x50','0x5a','0x5d','0x60','0x69',
+  '0x6a','0x6f','0x75','0x76','0x80','0x86',
+]);
 
 async function pushRecentEventsToCloudflare() {
   if (!CF_SYNC) return;
-  try {
-    const events = state.events.slice(-250).map((e) => ({
-      tag: e.tag,
-      ringTs: e.ringTs,
-      eventTimeMs: e.eventTimeMs,
-      dayKey: e.dayKey,
-      hex: e.hex,
-    }));
-    const r = state.ring;
-    const payload = {
-      ringId: '0x' + LOCKED_RING_TAG,
-      events,
-      status: {
-        name: r.name,
-        firmware: r.version?.firmware,
-        api: r.version?.api,
-        bootloader: r.version?.bootloader,
-        btStack: r.version?.btStack,
-        mac: r.version?.mac,
-        batteryLevel: r.battery?.level ?? null,
-        chargeState: r.battery?.chargeState ?? null,
-        onCharger: Boolean(r.advFlags?.onCharger),
-        fullyCharged: Boolean(r.advFlags?.fullyCharged),
-        rssi: r.rssi ?? null,
-      },
-    };
-    await fetch(`${CF_SYNC.workerUrl}/api/ingest`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${CF_SYNC.syncToken}`,
-        'User-Agent': 'CrackedOura-MacBridge/1.0',
-      },
-      body: JSON.stringify(payload),
+  const { workerUrl, syncToken } = CF_SYNC;
+  if (new URL(workerUrl).protocol !== 'https:') throw new Error('Worker requires HTTPS');
+  const ringId = '0x' + LOCKED_RING_TAG;
+  const headers = { Authorization: `Bearer ${syncToken}`, 'Content-Type': 'application/json' };
+  const request = async (route, init = {}) => {
+    const response = await fetch(workerUrl + route, {
+      headers, redirect: 'error', signal: AbortSignal.timeout(15000), ...init,
     });
-  } catch {
-    // non-fatal background push
+    if (!response.ok) throw new Error('Worker returned HTTP ' + response.status);
+    return response.json();
+  };
+  const remote = await request('/api/state?ringId=' + ringId);
+  if (remote.ring.id !== ringId) throw new Error('Unexpected Worker ring ID');
+  const cursor = remote.summary.maxRingTs;
+  const events = state.events.filter(e => e.ringTs >= cursor && SENSOR_TAGS.has(e.tag))
+    .sort((a,b) => a.ringTs - b.ringTs)
+    .map(({ tag, ringTs, eventTimeMs, dayKey, hex }) => ({ tag, ringTs, eventTimeMs, dayKey, hex }));
+  const r = state.ring;
+  const status = {
+    name: r.name, firmware: r.version?.firmware, api: r.version?.api,
+    bootloader: r.version?.bootloader, btStack: r.version?.btStack,
+    batteryLevel: r.battery?.level, chargeState: r.battery?.chargeState,
+    onCharger: !!r.advFlags?.onCharger, fullyCharged: !!r.advFlags?.fullyCharged,
+    rssi: r.rssi,
+  };
+  let inserted = 0;
+  // Bound the D1 statement count even for a multi-day catch-up. Replaying
+  // the cursor includes records sharing a tick. D1 ignores exact duplicates.
+  for (let i = 0; i < Math.max(events.length, 1); i += 40) {
+    const body = { ringId, status, events: events.slice(i, i+40), tzOffsetMin: new Date().getTimezoneOffset() };
+    const reply = await request('/api/ingest', { method: 'POST', body: JSON.stringify(body) });
+    if (!reply.ok) throw new Error('Ingest failed');
+    inserted += reply.inserted;
   }
+  if (once) console.log('Sensor records uploaded:', inserted);
 }
 
 function loadProfile() {
@@ -106,28 +120,29 @@ function saveProfile(p) {
     weightKg: Number((weightLbs * 0.45359237).toFixed(2)),
     heightCm: Number((totalInches * 2.54).toFixed(2)),
   };
-  fs.writeFileSync(PROFILE_FILE, JSON.stringify(normalized, null, 2) + '\n');
+  fs.writeFileSync(PROFILE_FILE, JSON.stringify(normalized, null, 2) + '\n', { mode: 0o600 });
   return normalized;
 }
 
-const LOCKED_RING_TAG = '59';
-const IGNORED_RING_TAGS = new Set(['27']);
+const saved = fs.existsSync(KEY_FILE) ? JSON.parse(fs.readFileSync(KEY_FILE, 'utf8')) : null;
+const LOCKED_RING_TAG = (saved?.ringTag ?? process.env.OURA_RING_TAG ?? frame?.slice(8, 10) ?? '59').toLowerCase();
+if (!/^[a-f0-9]{2}$/.test(LOCKED_RING_TAG) || (frame && LOCKED_RING_TAG !== frame.slice(8, 10))) {
+  throw new Error('Ring tag mismatch');
+}
+if (once && !pair && (!saved || (!frame && !saved.ringTag))) throw new Error('No pairing key configured');
+if (pair && saved) throw new Error('Refusing to replace an existing key file');
+const ring5 = Boolean(saved?.ringTag || pair);
+if (ring5) SENSOR_TAGS.add('0x6b');
 const OURA_WRITE_UUID = '98ED0002-A541-11E4-B6A0-0002A5D5C51B';
 const OURA_NOTIFY_UUID = '98ED0003-A541-11E4-B6A0-0002A5D5C51B';
 
 function loadOrCreateAuthKey() {
-  try {
-    if (fs.existsSync(KEY_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(KEY_FILE, 'utf8'));
-      if (typeof parsed.keyHex === 'string' && parsed.keyHex.length === 32) {
-        return parsed.keyHex.toLowerCase();
-      }
-    }
-  } catch {
-    // regenerate below
+  if (saved) {
+    if (typeof saved.keyHex !== 'string' || !/^[a-f0-9]{32}$/i.test(saved.keyHex)) throw new Error('Invalid ring key file');
+    return saved.keyHex.toLowerCase();
   }
   const keyHex = crypto.randomBytes(16).toString('hex');
-  fs.writeFileSync(KEY_FILE, JSON.stringify({ keyHex, createdAt: new Date().toISOString() }, null, 2));
+  fs.writeFileSync(KEY_FILE, JSON.stringify({ keyHex, ringTag: pair ? LOCKED_RING_TAG : undefined, createdAt: new Date().toISOString() }, null, 2), { mode: 0o600, flag: 'wx' });
   return keyHex;
 }
 
@@ -139,7 +154,7 @@ function encryptOuraNonce(keyHex, nonceHex) {
   return Buffer.concat([cipher.update(nonce), cipher.final()]).toString('hex');
 }
 
-const AUTH_KEY_HEX = loadOrCreateAuthKey();
+let AUTH_KEY_HEX = pair ? null : loadOrCreateAuthKey();
 
 function extractOuraRingTag(companyId, mfgHex) {
   if (companyId === '0x02B2' && typeof mfgHex === 'string' && mfgHex.length >= 10) {
@@ -156,7 +171,8 @@ function parseAdvFlags(mfgHex) {
     raw: '0x' + mfgHex.slice(6, 8).toLowerCase(),
     pairingMode: Boolean(flagByte & 0x01),
     onCharger: Boolean(flagByte & 0x02),
-    fullyCharged: Boolean(flagByte & 0x04),
+    // A Ring 5 advertised bit 2 at 79% on the charger.
+    fullyCharged: (flagByte & 0x10) ? state.ring.battery?.level === 100 : Boolean(flagByte & 0x04),
   };
 }
 
@@ -189,9 +205,18 @@ function parseEventRecord(rec) {
     data: null,
   };
 
+  if (ring5 && (tag === 0x6b || tag === 0x75)) {
+    const packed = unpackRing5(tag, payload, eventTimeMs);
+    if (packed) {
+      out.category = packed.kind;
+      out.data = packed;
+      out.summary = packed.samples.length + ' half-minute ' + packed.kind + ' samples';
+    }
+    return out;
+  }
   if (tag === 0x41) {
     out.category = 'system';
-    if (bytes.length >= 16) {
+    if (bytes.length >= 17) {
       out.summary = `Ring Boot · FW ${bytes[11]}.${bytes[12]}.${bytes[13]} · BL ${bytes[14]}.${bytes[15]}.${bytes[16] ?? 0}`;
     } else {
       out.summary = 'Ring Boot / Start';
@@ -212,7 +237,7 @@ function parseEventRecord(rec) {
     const t1 = payload.readUInt16LE(0) / 100;
     const t2 = payload.readUInt16LE(2) / 100;
     const t3 = payload.readUInt16LE(4) / 100;
-    const maxC = Math.max(t1, t2, t3);
+    const maxC = ring5 ? t1 : Math.max(t1, t2, t3);
     const maxF = (maxC * 9) / 5 + 32;
     out.summary = `Skin Temp ${maxC.toFixed(2)}°C (${maxF.toFixed(1)}°F) · sensors [${t1.toFixed(2)}, ${t2.toFixed(2)}, ${t3.toFixed(2)}]`;
     out.data = { t1, t2, t3, maxC, maxF };
@@ -399,7 +424,7 @@ function decodeWireFrame(hex) {
     return `VERSION: API ${bytes[2]}.${bytes[3]}.${bytes[4]} · FW ${bytes[5]}.${bytes[6]}.${bytes[7]} · BL ${bytes[8]}.${bytes[9]}.${bytes[10]} · BT ${bytes[11]}.${bytes[12]}.${bytes[13]}${mac ? ' · ID ' + mac : ''}`;
   }
   if (tag === 0x0d && bytes.length >= 4) {
-    return `BATTERY: ${bytes[2]}% (state 0x${bytes[3].toString(16)})`;
+    return `BATTERY: ${bytes[2]}%`;
   }
   if (tag >= 0x40) {
     return parseEventRecord({ hex }).summary;
@@ -410,11 +435,11 @@ function decodeWireFrame(hex) {
 const state = {
   bluetoothState: 'starting',
   lockedRingTag: LOCKED_RING_TAG,
-  authKeyPreview: `${AUTH_KEY_HEX.slice(0, 6)}…${AUTH_KEY_HEX.slice(-4)}`,
+  authKeyPreview: null,
   profile: loadProfile(),
   ring: {
     id: null,
-    name: 'Oura Ring 4',
+    name: 'Oura Ring',
     rssi: null,
     lastSeen: null,
     mfgHex: null,
@@ -427,11 +452,11 @@ const state = {
     autoDrainAfterAuth: true,
     pendingAuth: false,
     version: {
-      api: '2.0.0',
-      firmware: '2.7.0',
-      bootloader: '1.0.1',
-      btStack: '5.0.15',
-      mac: '00:00:00:00:00:00',
+      api: null,
+      firmware: null,
+      bootloader: null,
+      btStack: null,
+      mac: null,
     },
     battery: null, // { level, chargeState, updatedAt }
     lastSyncAt: null,
@@ -463,16 +488,22 @@ function loadPersistedEvents() {
     }
   }
   state.events.sort((a, b) => a.ringTs - b.ringTs);
-  // Backfill accurate wall-clock eventTimeMs for legacy records anchored to latest ringTs
-  if (state.events.length > 0) {
-    const latestEv = state.events[state.events.length - 1];
-    const anchorMs = latestEv.ts || Date.now();
-    const anchorRingTs = state.maxRingTs;
-    for (const ev of state.events) {
-      if (!ev.eventTimeMs || ev.eventTimeMs === ev.ts) {
-        ev.eventTimeMs = anchorMs - Math.max(0, anchorRingTs - ev.ringTs) * 100;
-        ev.dayKey = localDateKey(ev.eventTimeMs);
-      }
+  // Estimate the boot time using the least delayed receipt across sessions.
+  anchorEvents();
+}
+
+function anchorEvents() {
+  let boot = Infinity;
+  for (const event of state.events) {
+    if (event.ringTs > 0) boot = Math.min(boot, event.ts - event.ringTs * 100);
+  }
+  if (!Number.isFinite(boot)) return;
+  for (const event of state.events) {
+    event.eventTimeMs = boot + event.ringTs * 100;
+    event.dayKey = localDateKey(event.eventTimeMs);
+    if (event.data?.samples && event.data.kind) {
+      const b = Buffer.from(event.hex, 'hex');
+      event.data = unpackRing5(b[0], b.subarray(6), event.eventTimeMs);
     }
   }
 }
@@ -501,6 +532,25 @@ function computeSummary(selectedDate = null) {
   const availableDates = Array.from(availableDatesSet).sort();
 
   const dayEvents = state.events.filter((ev) => ev.dayKey === dayKey);
+  if (ring5) {
+    // Use the same overnight window, filtering and time units as the Worker.
+    const row = ev => ({
+      tag: ev.tag, ring_ts: ev.ringTs, event_time_ms: ev.eventTimeMs, day_key: ev.dayKey, hex: ev.hex,
+    });
+    const midnight = new Date(dayKey + 'T00:00:00');
+    const prior = new Date(midnight);
+    prior.setDate(prior.getDate() - 1);
+    const priorKey = localDateKey(prior.getTime());
+    const prevEveningRows = state.events
+      .filter(ev => ev.dayKey === priorKey && ['0x5d', '0x6a', '0x60'].includes(ev.tag)).map(row);
+    const summary = decodeDaySummary(dayEvents.map(row), state.profile, dayKey, availableDates,
+      state.maxRingTs, state.events.length, {
+        ring5: true, prevEveningRows, tzOffsetMin: midnight.getTimezoneOffset(),
+      });
+    // The local bridge has no Worker baseline query.
+    const { readiness, ...local } = summary;
+    return local;
+  }
   const tagCounts = {};
   const tempSeries = [];
   const motionEvents = [];
@@ -538,8 +588,9 @@ function computeSummary(selectedDate = null) {
       totalKcalPerKg += (met * 3.5 / 200) * 0.5;
       activeKcalPerKg += (Math.max(0, met - 1.0) * 3.5 / 200) * 0.5;
     } else if (ev.tag === '0x50' && ev.data?.mets) {
-      for (const m of ev.data.mets) {
-        activityMets.push({ ringTs: ev.ringTs, ts: ev.eventTimeMs, met: m });
+      for (const [i, m] of ev.data.mets.entries()) {
+        const ts = ev.eventTimeMs - (ev.data.mets.length - 1 - i) * 60000;
+        activityMets.push({ ringTs: ev.ringTs, ts, met: m });
         if (m > peakMet) peakMet = m;
       }
     } else if ((ev.tag === '0x80' || ev.tag === '0x60' || ev.tag === '0x86') && ev.data) {
@@ -691,7 +742,9 @@ function writeOuraHex(id, hex) {
   });
 }
 
+let batchStart;
 function requestEventBatch(id, startTs, count = 200) {
+  batchStart = startTs;
   const buf = Buffer.alloc(11);
   buf[0] = 0x10;
   buf[1] = 0x09;
@@ -726,26 +779,26 @@ setInterval(() => {
   if (clients.size > 0) {
     triggerAutoSync();
   }
-}, 60000);
+}, 60000).unref();
 
 function handleScannerEvent(ev) {
   if (ev.type === 'state') {
     state.bluetoothState = ev.message || 'unknown';
-    broadcast('update', getSnapshot());
+    if (clients.size) broadcast('update', getSnapshot());
     if (state.bluetoothState === 'poweredOn' && clients.size > 0) {
       triggerAutoSync();
     }
     return;
   }
 
-  // Strictly only process advertisements for our locked Oura Ring (0x59)
+  // Strictly only process advertisements for the configured ring
   if (ev.type === 'advertisement' || ev.type === 'connected') {
     if (!ev.isOura) return;
     const tag = extractOuraRingTag(ev.companyId, ev.manufacturerDataHex);
-    if (tag && (IGNORED_RING_TAGS.has(tag) || tag !== LOCKED_RING_TAG)) return;
+    if (tag !== LOCKED_RING_TAG || (state.ring.status === 'connected' && state.ring.id !== ev.id)) return;
 
     state.ring.id = ev.id || state.ring.id;
-    if (ev.localName || ev.name) state.ring.name = ev.localName || ev.name;
+    if (ev.localName || ev.name) state.ring.name = /^Oura Ring [45]$/.test(ev.localName || ev.name) ? (ev.localName || ev.name) : state.ring.name;
     if (typeof ev.rssi === 'number' && ev.rssi !== 127) state.ring.rssi = ev.rssi;
     state.ring.lastSeen = Date.now();
     if (ev.manufacturerDataHex) {
@@ -771,7 +824,7 @@ function handleScannerEvent(ev) {
       state.ring.syncing = false;
     }
     pushWire('SYS', null, `Status: ${state.ring.status}${state.ring.error ? ' (' + state.ring.error + ')' : ''}`);
-    broadcast('update', getSnapshot());
+    if (clients.size) broadcast('update', getSnapshot());
     return;
   }
 
@@ -782,21 +835,21 @@ function handleScannerEvent(ev) {
       state.ring.pendingAuth = true;
       writeOuraHex(ev.id, '2f012b');
     }
-    broadcast('update', getSnapshot());
+    if (clients.size) broadcast('update', getSnapshot());
     return;
   }
 
   if (ev.type === 'gatt_tx') {
     const hex = (ev.valueHex || '').toLowerCase();
-    pushWire('TX', hex, decodeWireFrame(hex));
-    broadcast('update', getSnapshot());
+    if (!hex.startsWith('2410') && !hex.startsWith('2f')) pushWire('TX', hex, decodeWireFrame(hex));
+    if (clients.size) broadcast('update', getSnapshot());
     return;
   }
 
   if (ev.type === 'gatt_error') {
     state.ring.error = ev.error || 'GATT error';
     pushWire('ERR', null, state.ring.error);
-    broadcast('update', getSnapshot());
+    if (clients.size) broadcast('update', getSnapshot());
     return;
   }
 
@@ -804,7 +857,7 @@ function handleScannerEvent(ev) {
     const hex = ev.valueHex.toLowerCase();
     const bytes = Buffer.from(hex, 'hex');
     const decoded = decodeWireFrame(hex);
-    pushWire('RX', hex, decoded);
+    if (!hex.startsWith('2f')) pushWire('RX', hex, decoded);
 
     // Nonce -> encrypt & reply immediately
     if (hex.startsWith('2f102c') && bytes.length === 18 && state.ring.pendingAuth) {
@@ -813,7 +866,7 @@ function handleScannerEvent(ev) {
     }
 
     // Auth OK -> fetch version + battery + drain new events!
-    if (hex === '2f022e00') {
+    if (hex === '2f022e00' && state.ring.pendingAuth) {
       state.ring.authenticated = true;
       state.ring.pendingAuth = false;
       writeOuraHex(ev.id, '0803000000');
@@ -829,6 +882,7 @@ function handleScannerEvent(ev) {
 
     // Version response
     if (bytes[0] === 0x09 && bytes.length >= 14) {
+      if (bytes[2] === 2 && bytes[3] === 1 && bytes[4] === 0) state.ring.name = 'Oura Ring 5';
       const mac = bytes.length >= 20
         ? Array.from(bytes.subarray(14, 20)).map((b) => b.toString(16).padStart(2, '0')).join(':')
         : state.ring.version.mac;
@@ -843,11 +897,14 @@ function handleScannerEvent(ev) {
 
     // Battery response
     if (bytes[0] === 0x0d && bytes.length >= 4) {
-      state.ring.battery = { level: bytes[2], chargeState: bytes[3], updatedAt: Date.now() };
+      if (bytes[2] > 100) return;
+      const extended = bytes.length === 8 && bytes[1] === 6;
+      state.ring.battery = { level: bytes[2], chargeState: extended ? null : bytes[3], updatedAt: Date.now() };
+      if (extended && state.ring.advFlags) state.ring.advFlags.fullyCharged = bytes[2] === 100;
     }
 
     // History/telemetry event (>= 0x40)
-    if (bytes.length >= 6 && bytes[0] >= 0x40) {
+    if (bytes.length >= 6 && bytes[0] >= 0x40 && bytes[1] === bytes.length - 2) {
       const nowMs = Date.now();
       const ringTs = bytes.readUInt32LE(2);
       const refMax = Math.max(state.maxRingTs, ringTs);
@@ -856,7 +913,7 @@ function handleScannerEvent(ev) {
         ts: nowMs,
         eventTimeMs,
         dayKey: localDateKey(eventTimeMs),
-        id: ev.id,
+        ringTs,
         tag: '0x' + bytes[0].toString(16).padStart(2, '0'),
         len: bytes.length,
         hex,
@@ -868,9 +925,10 @@ function handleScannerEvent(ev) {
         state.events.push(parsed);
         if (parsed.ringTs > state.maxRingTs) state.maxRingTs = parsed.ringTs;
         try {
-          fs.appendFileSync(EVENTS_LOG, JSON.stringify(rec) + '\n');
-        } catch {
-          // ignore disk error
+          fs.appendFileSync(EVENTS_LOG, JSON.stringify(rec) + '\n', { mode: 0o600 });
+        } catch (err) {
+          state.ring.error = 'Unable to save events: ' + err.code;
+          if (once) finishSession(state.ring.error);
         }
       }
     }
@@ -881,34 +939,128 @@ function handleScannerEvent(ev) {
       const remaining = bytes.readUInt32LE(4);
       state.ring.remainingEvents = remaining;
       state.ring.lastSyncAt = Date.now();
-      if (returned > 0 && remaining > 0 && state.ring.syncing) {
+      if (remaining > 0 && state.ring.syncing) {
+        if (!returned || state.maxRingTs < batchStart) {
+          state.ring.syncing = false;
+          state.ring.error = 'History cursor stalled with records remaining';
+          if (once) finishSession(state.ring.error);
+          return;
+        }
+        if (once) sessionTimeout.refresh();
         requestEventBatch(ev.id, state.maxRingTs + 1, 200);
       } else {
         state.ring.syncing = false;
-        void pushRecentEventsToCloudflare();
+        anchorEvents();
+        if (!once) void pushRecentEventsToCloudflare().catch(e => console.error(e.message));
       }
     }
 
-    broadcast('update', getSnapshot());
+    if (clients.size && !state.ring.syncing) broadcast('update', getSnapshot());
   }
 }
 
+// A single foreground session uses a fresh, exact advertisement. No web
+// listener, reconnect loop or automatic enrollment on failure. Cloud upload is optional.
+const initialCount = state.events.length;
+let sessionId, phase = 'waiting', finished = false;
+function finishSession(error) {
+  if (finished) return;
+  finished = true;
+  if (error) console.error(error);
+  else {
+    const { version, battery } = state.ring;
+    console.log(JSON.stringify({ firmware: version.firmware, battery, tags: computeSummary().tagCounts,
+      stored: state.events.length, added: state.events.length - initialCount, remaining: state.ring.remainingEvents }));
+  }
+  if (sessionId) sendScannerCommand({ cmd: 'disconnect', id: sessionId });
+  clearTimeout(sessionTimeout);
+  setTimeout(() => scannerProc.kill(), 300);
+  if (error) process.exitCode = 1;
+  else void pushRecentEventsToCloudflare().catch(e => {
+    console.error('Local sync saved. Upload failed:', e.message);
+    process.exitCode = 1;
+  });
+}
+function handleSession(ev) {
+  if (finished) return;
+  if (ev.type === 'state') {
+    if (!['poweredOn','unknown','resetting'].includes(ev.message)) finishSession(ev.message);
+    return;
+  }
+  if (ev.type === 'advertisement') {
+    if (sessionId || !ev.connectable || !ev.serviceUUIDs?.includes(OURA_SERVICE)) return;
+    const observed = ev.manufacturerDataHex ?? '';
+    if (frame ? observed !== frame : !/^b20204[0-9a-f]{4}01$/.test(observed)
+      || observed.slice(8, 10) !== LOCKED_RING_TAG || parseAdvFlags(observed).pairingMode) return;
+    sessionId = ev.id;
+    handleScannerEvent(ev);
+    phase = 'connecting';
+    console.log(phase);
+    sendScannerCommand({cmd: 'connect', id: sessionId});
+    return;
+  }
+  if (!sessionId || ev.id !== sessionId) return;
+  if (ev.error || (ev.type === 'gatt_status' && ['failed','disconnected'].includes(ev.status))) {
+    return finishSession(ev.error || ev.status);
+  }
+  if (ev.type === 'gatt_notify_state' && ev.characteristicUUID === OURA_NOTIFY_UUID && ev.notifying && phase === 'connecting') {
+    phase = 'checking version';
+    writeOuraHex(sessionId, '0803000000');
+    return;
+  }
+  if (ev.type === 'gatt_notify_state') return;
+  if (ev.type === 'gatt_rx' && ev.characteristicUUID === OURA_NOTIFY_UUID) {
+    const hex = ev.valueHex;
+    if (phase === 'checking version') {
+      if (!/^0912[0-9a-f]{36}$/.test(hex)) return finishSession('Unrecognized version reply');
+      handleScannerEvent(ev);
+      console.log('Firmware', state.ring.version.firmware);
+      if (pair) {
+        if (state.ring.version.api !== '2.1.0' || state.ring.version.firmware !== '2.2.14') return finishSession('Unexpected firmware for enrollment');
+        AUTH_KEY_HEX = loadOrCreateAuthKey();
+        phase = 'enrolling';
+        writeOuraHex(sessionId, '2410' + AUTH_KEY_HEX);
+        return;
+      }
+    } else if (phase === 'enrolling') {
+      if (hex !== '250100') return finishSession('Enrollment was not acknowledged. Key retained locally.');
+      console.log('Enrollment acknowledged');
+    } else {
+      if (hex.startsWith('2f022f') || (hex.startsWith('2f022e') && hex !== '2f022e00')) return finishSession('Authentication required or rejected');
+      handleScannerEvent(ev);
+      if (hex === '2f022e00') {
+        phase = 'syncing';
+        console.log('Authenticated');
+      }
+      if (phase === 'syncing' && state.ring.lastSyncAt && !state.ring.syncing && state.ring.battery) finishSession();
+      return;
+    }
+    phase = 'authenticating';
+    state.ring.pendingAuth = true;
+    writeOuraHex(sessionId, '2f012b');
+    return;
+  }
+  handleScannerEvent(ev);
+}
+
 function startScanner() {
+  if (!fs.existsSync(SCANNER_BIN)) throw new Error('Build the Swift scanner before starting the bridge');
   scannerProc = spawn(SCANNER_BIN, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   const rl = readline.createInterface({ input: scannerProc.stdout });
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed.startsWith('{')) return;
     try {
-      handleScannerEvent(JSON.parse(trimmed));
+      (once ? handleSession : handleScannerEvent)(JSON.parse(trimmed));
     } catch {
-      // ignore malformed
+      if (once) finishSession("Invalid scanner event");
     }
   });
   scannerProc.stderr.on('data', (chunk) => process.stderr.write(`[ble-scanner] ${chunk}`));
   scannerProc.on('exit', () => {
+    if (once) return finishSession('Scanner exited');
     state.bluetoothState = 'restarting';
-    broadcast('update', getSnapshot());
+    if (clients.size) broadcast('update', getSnapshot());
     setTimeout(startScanner, 2000);
   });
 }
@@ -958,7 +1110,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       state.profile = saveProfile({ ...state.profile, ...body });
-      broadcast('update', getSnapshot());
+      if (clients.size) broadcast('update', getSnapshot());
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, profile: state.profile }));
     } catch (err) {
@@ -1014,6 +1166,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (saved?.ringTag && ['install-key', 'raw-hex'].includes(action)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Managed pairing only allows sync operations' }));
+        return;
+      }
       if (action === 'install-key') {
         if (!state.ring.id || state.ring.status !== 'connected') {
           res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1040,7 +1197,7 @@ const server = http.createServer(async (req, res) => {
 
       if (action === 'clear-log') {
         state.wireLog = [];
-        broadcast('update', getSnapshot());
+        if (clients.size) broadcast('update', getSnapshot());
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
         return;
@@ -1088,8 +1245,10 @@ const server = http.createServer(async (req, res) => {
 
 startScanner();
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Oura Ring 4 Local Companion listening at http://127.0.0.1:${PORT}`);
+let sessionTimeout;
+if (once) sessionTimeout = setTimeout(() => finishSession('Timeout while ' + phase), 90000);
+else server.listen(PORT, '127.0.0.1', () => {
+  console.log(`Oura Local Companion listening at http://127.0.0.1:${PORT}`);
 });
 
 function shutdown() {

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node test/access.mjs && node test/ring.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "types": "wrangler types",
@@ -11,7 +12,12 @@
     "db:migrate:remote": "wrangler d1 migrations apply cracked-oura-db --remote"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261208.1",
     "typescript": "^5.7.0",
     "wrangler": "latest"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
   }
 }

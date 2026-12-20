@@ -4,6 +4,8 @@ Direct Bluetooth Low Energy (BLE) telemetry, binary event decoding, $0/month Clo
 
 > Read the full story & engineering write-up: **[Cracking My Own Oura Ring](https://sawyerbillings.com/cracking-my-oura-ring.html)**
 
+**Oura Ring 5** — [See the tested Ring 5 setup and feature matrix](RING5.md) for live BPM, authenticated history, local sync and the iOS companion. The walkthrough below describes the original Ring 4 setup. Skip its reset and key installation steps on an enrolled ring.
+
 ---
 
 > [!CAUTION]
@@ -147,17 +149,17 @@ npm run db:migrate:remote
 # 4. Upload your write/ingest secret (used by iOS app / Mac bridge)
 npx wrangler secret put SYNC_TOKEN
 
-# 5. Upload a separate read-only secret for AI agents (MCP endpoint)
+# 5. Use a separate MCP secret. MCP can edit tags and activities.
 npx wrangler secret put MCP_TOKEN
 
-# 6. (Optional) Lock the web dashboard behind a passphrase + signed HttpOnly cookie
+# 6. Skip this command when using the Access configuration in RING5.md
 npx wrangler secret put DASHBOARD_PASSWORD
 
 # 7. Deploy Worker + Static Web Dashboard + MCP Server
 npm run deploy
 ```
 
-Your dashboard will be live at `https://<your-worker>.workers.dev` and your MCP server at `https://<your-worker>.workers.dev/mcp`.
+For a private deployment set `REQUIRE_AUTH` to `"true"` in Wrangler vars and follow the [Cloudflare Access setup](RING5.md#cloudflare-access) for a dedicated browser hostname. With standalone password authentication, your dashboard will be live at `https://<your-worker>.workers.dev` and your MCP server at `https://<your-worker>.workers.dev/mcp`.
 
 ---
 
@@ -180,21 +182,23 @@ xcodegen generate
 open CrackedOura.xcodeproj
 ```
 
-The iOS app uses **SwiftUI + The Composable Architecture (TCA)**, `CoreBluetooth` (with State Restoration) + `BGAppRefreshTask` (periodic background BLE relay every ~30 min) + `CommonCrypto` for AES-128-ECB auth, `SceneKit` for the 3D brushed titanium ring, `Swift Charts` (5m/10m/15m bucketed timelines with min–max bands and scrub haptics), and `WidgetKit` / `ActivityKit` for Home Screen, Lock Screen, and Dynamic Island Live Activities.
+The iOS app uses **SwiftUI + The Composable Architecture (TCA)**, `CoreBluetooth` (with State Restoration) + `BGAppRefreshTask` (background BLE refresh requested after 30 minutes, scheduled by iOS) + `CommonCrypto` for AES-128-ECB auth, `SceneKit` for the 3D brushed titanium ring, `Swift Charts` (5m/10m/15m bucketed timelines with min–max bands and scrub haptics), and `WidgetKit` / `ActivityKit` for Home Screen, Lock Screen, and Dynamic Island Live Activities.
 
 ---
 
 ### Step 5 — Connect AI Fitness Agents via MCP (`/mcp`)
 
-The Cloudflare Worker exposes a stateless **MCP Streamable HTTP** endpoint (`2025-03-26` & `2024-11-05`) at `/mcp`, authenticated via `Authorization: Bearer <MCP_TOKEN>` (or `?token=<MCP_TOKEN>` for clients that only accept a URL).
+The Cloudflare Worker exposes a stateless **MCP Streamable HTTP** endpoint (`2025-03-26` & `2024-11-05`) at `/mcp`, authenticated via `Authorization: Bearer <MCP_TOKEN>`.
 
-#### Available MCP Tools (12)
+#### Available MCP Tools (16)
 - `get_fitness_context_brief` — Single-call coaching snapshot (profile, battery/sync freshness, today's metrics, high-HR intervals, recent tags, and 7-day averages)
 - `get_daily_summary` — Full decoded biometrics for today or any `YYYY-MM-DD`
 - `get_heart_rate_timeline` — Full-day optical PPG heart rate time series with `start_time`/`end_time`, pagination (`offset`/`limit`), and optional `bucket_minutes`
 - `get_activity_and_effort` — Full-day 30-second motion/effort windows, METs, and high-effort bursts with `start_time`/`end_time`, `min_met`, pagination, and optional `bucket_minutes`
 - `get_temperature_trend` — Full-day skin temperature timeline (`°F` / `°C`) with `start_time`/`end_time` and pagination
 - `get_multi_day_trends` — 1–30 day rollups and averages
+- `get_sleep_analysis` — Estimated sleep stages and overnight vitals
+- `get_activities` / `tag_activity` / `delete_activity` — Review and manage logged activities
 - `get_readiness_and_recovery` — Rolling 14-day baselines (HRV, resting HR, skin temp deviation) + prior-day strain → 0–100 readiness breakdown
 - `get_daytime_stress_and_zones` — Cardio HR Zones (`Z1–Z5`) and Daytime Autonomic State (`Restorative`, `Relaxed`, `Engaged`, `Stressed`)
 - `log_tag` / `list_tags` / `delete_tag` — Agent write-back annotations (`user_tags` in D1) for workouts, sauna, cold plunge, meals, caffeine, etc.

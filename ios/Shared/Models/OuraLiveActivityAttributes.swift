@@ -32,7 +32,7 @@ public struct OuraLiveActivityAttributes: ActivityAttributes {
 
     public var ringName: String
 
-    public init(ringName: String = "Oura Ring 4") {
+    public init(ringName: String = "Oura Ring") {
         self.ringName = ringName
     }
 }

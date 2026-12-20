@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": { "RING_ID": "0x59" },
   "observability": {
     "enabled": true
   },

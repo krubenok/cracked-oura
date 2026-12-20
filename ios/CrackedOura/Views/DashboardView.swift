@@ -62,6 +62,11 @@ struct DashboardView: View {
         .onAppear {
             store.send(.onAppear)
         }
+        .sheet(isPresented: $store.showPulse) {
+            LivePulseView(tag: store.lockedRingTag)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $store.showSettings) {
             SettingsSheetView(store: store)
                 .presentationDetents([.medium, .large])
@@ -128,6 +133,16 @@ struct DashboardView: View {
             ) {
                 Task { await HapticsClient.liveValue.selectionTick() }
             }
+            if section == .heartRateChart && store.isViewingToday && !store.ringAuthKeyHex.isEmpty {
+                Button {
+                    store.showPulse = true
+                } label: {
+                    Label("Check live heart rate", systemImage: "heart.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.isSyncing)
+            }
         case .journal:
             if !store.tags.isEmpty {
                 journalCard
@@ -159,7 +174,7 @@ struct DashboardView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Oura Ring 4")
+                Text(store.ring?.name ?? "Oura Ring")
                     .font(.system(size: 21, weight: .semibold, design: .default))
                     .tracking(-0.4)
                     .foregroundStyle(Theme.textPrimary)
@@ -861,11 +876,13 @@ struct DashboardView: View {
         case .syncing(let n):
             return n > 0 ? "Syncing · \(n) events" : "Syncing…"
         case .synced(_, let n):
-            return n > 0 ? "Synced · \(n) new" : "Up to date"
+            return n > 0 ? "Read · \(n) records" : "Ring checked"
         case .error:
-            return "Offline · Cloud synced"
+            return "Bluetooth sync failed"
         case .idle:
-            return store.ring?.lastSyncAt != nil ? "Up to date" : "Ready"
+            guard let ms = store.ring?.lastSyncAt else { return "Ready" }
+            let time = Date(timeIntervalSince1970: ms / 1000)
+            return "Cloud · " + time.formatted(.relative(presentation: .numeric))
         }
     }
 

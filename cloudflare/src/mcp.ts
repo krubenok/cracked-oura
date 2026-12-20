@@ -1,4 +1,6 @@
-import { ACTIVITY_CATALOG, decodeDaySummary, getActivityMeta, type ActivityRow, type RawEventRow, type UserProfile } from './decoder';
+import { dateCounts, dayEvents, ensureEventIndex, totals } from './event-index';
+import { priorSleepNights } from './sleep-baseline';
+import { ACTIVITY_CATALOG, decodeDaySummary, getActivityMeta, type ActivityRow, type UserProfile } from './decoder';
 import { timingSafeStringEqual } from './auth';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'] as const;
@@ -8,7 +10,7 @@ const SERVER_INFO = {
 };
 
 const SERVER_INSTRUCTIONS =
-  'Personal biometric and fitness telemetry from Sawyer Billings\' Oura Ring 4 stored in Cloudflare D1. ' +
+  'Personal biometric and fitness telemetry from the configured Oura Ring stored in Cloudflare D1. ' +
   'Use get_fitness_context_brief for a single-call coaching snapshot, get_daily_summary for a specific day, ' +
   'get_activities to view confirmed workouts, pending auto-detected activity candidates, and workout-vs-ambient strain split, ' +
   'tag_activity to retroactively tag or confirm workouts, get_heart_rate_timeline and get_activity_and_effort for workout/recovery detail, and get_multi_day_trends for longitudinal trends.';
@@ -53,6 +55,7 @@ function checkMcpAuth(req: Request, env: Env): boolean {
   const queryToken = url.searchParams.get('token') || '';
   const authHeader = req.headers.get('Authorization') || '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (env.ACCESS_HOST || env.REQUIRE_AUTH === 'true') return !!env.MCP_TOKEN && timingSafeStringEqual(bearerToken, env.MCP_TOKEN);
   const provided = bearerToken || queryToken;
 
   const validTokens = [env.MCP_TOKEN, env.SYNC_TOKEN].filter((t): t is string => Boolean(t && t.length > 0));
@@ -93,19 +96,16 @@ function normalizeProfile(row: { weight_lbs: number; height_feet: number; height
   };
 }
 
-async function loadRingAndProfile(env: Env, ringId = '0x59') {
+async function loadRingAndProfile(env: Env, ringId = env.RING_ID || '0x59') {
+  await ensureEventIndex(env.DB);
   const [profileRow, statusRow, datesRes, metaRes] = await Promise.all([
     env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
       .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
     env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
       .bind(ringId)
       .first<Record<string, unknown>>(),
-    env.DB.prepare('SELECT day_key, COUNT(*) as event_count FROM ring_events WHERE ring_id = ? GROUP BY day_key ORDER BY day_key ASC')
-      .bind(ringId)
-      .all<{ day_key: string; event_count: number }>(),
-    env.DB.prepare('SELECT COUNT(*) as total, COALESCE(MAX(ring_ts), 0) as max_ts FROM ring_events WHERE ring_id = ?')
-      .bind(ringId)
-      .first<{ total: number; max_ts: number }>(),
+    dateCounts(env.DB, ringId),
+    totals(env.DB, ringId),
   ]);
 
   const profile = normalizeProfile(profileRow);
@@ -114,8 +114,8 @@ async function loadRingAndProfile(env: Env, ringId = '0x59') {
 
   const ring = {
     id: ringId,
-    name: (statusRow?.name as string) || 'Oura Ring 4',
-    firmware: (statusRow?.firmware as string) || '2.7.0',
+    name: (statusRow?.name as string) || 'Oura Ring',
+    firmware: (statusRow?.firmware as string) || 'unknown',
     batteryLevel: statusRow?.battery_level != null ? Number(statusRow.battery_level) : null,
     onCharger: Boolean(statusRow?.on_charger),
     fullyCharged: Boolean(statusRow?.fully_charged),
@@ -145,31 +145,19 @@ function prevDateKey(dateStr: string): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
-async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetMin = 480) {
+async function loadDaySummary(env: Env, date: string, ringId = env.RING_ID || '0x59', tzOffsetMin = 480) {
   const prevDay = prevDateKey(date);
-  const [base, dayEventsRes, prevEveningRes, activitiesRes, priorSleepRes] = await Promise.all([
-    loadRingAndProfile(env, ringId),
-    env.DB.prepare(
-      'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
-    )
-      .bind(ringId, date)
-      .all<RawEventRow>(),
-    env.DB.prepare(
-      "SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? AND tag IN ('0x6a','0x5d') ORDER BY ring_ts ASC"
-    )
-      .bind(ringId, prevDay)
-      .all<RawEventRow>(),
+  const base = await loadRingAndProfile(env, ringId);
+  const [dayEventsRes, prevEveningRes, activitiesRes, priorSleepRes] = await Promise.all([
+    dayEvents(env.DB, ringId, date),
+    dayEvents(env.DB, ringId, prevDay, Date.parse(date + 'T00:00:00Z') + (tzOffsetMin - 360) * 60000),
     env.DB.prepare(
       'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
     )
       .bind(ringId, date)
       .all<ActivityRow>()
       .catch(() => ({ results: [] as ActivityRow[] })),
-    env.DB.prepare(
-      "SELECT COUNT(DISTINCT day_key) as nights FROM ring_events WHERE ring_id = ? AND day_key < ? AND tag = '0x6a'"
-    )
-      .bind(ringId, date)
-      .first<{ nights: number }>(),
+    priorSleepNights(env.DB, ringId, date, tzOffsetMin),
   ]);
 
   const summary = decodeDaySummary(
@@ -181,11 +169,12 @@ async function loadDaySummary(env: Env, date: string, ringId = '0x59', tzOffsetM
     base.allTimeEvents,
     {
       fullSeries: true,
+      ring5: base.ring.name === 'Oura Ring 5',
       ringBootMs: base.ringBootMs,
       prevEveningRows: prevEveningRes.results || [],
       tzOffsetMin,
       activities: activitiesRes.results || [],
-      priorSleepNights: Number(priorSleepRes?.nights ?? 0),
+      priorSleepNights: priorSleepRes,
     }
   );
 
@@ -300,6 +289,8 @@ function summarizeDayCompact(
       : null,
     spo2AvgPct: s.spo2Avg,
     respiratoryRateBpm: s.breathAvg,
+    respiratoryRateSource: s.breathSource,
+    respiratoryRateWindows: s.breathWindows,
     sleep: s.sleep
       ? {
           score: s.sleep.score,
@@ -356,7 +347,7 @@ function summarizeDayCompact(
   };
 }
 
-async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, ringId = '0x59') {
+async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, ringId = env.RING_ID || '0x59') {
   const clampedDays = Math.max(1, Math.min(30, Math.round(days || 7)));
   const base = await loadRingAndProfile(env, ringId);
   const today = offsetDateString(tzOffsetMin, 0);
@@ -366,16 +357,8 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
     candidateDates.map(async (dayKey) => {
       const prevDay = prevDateKey(dayKey);
       const [res, prevEveningRes, activitiesRes] = await Promise.all([
-        env.DB.prepare(
-          'SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC'
-        )
-          .bind(ringId, dayKey)
-          .all<RawEventRow>(),
-        env.DB.prepare(
-          "SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? AND tag IN ('0x6a','0x5d') ORDER BY ring_ts ASC"
-        )
-          .bind(ringId, prevDay)
-          .all<RawEventRow>(),
+        dayEvents(env.DB, ringId, dayKey),
+        dayEvents(env.DB, ringId, prevDay, Date.parse(dayKey + 'T00:00:00Z') + (tzOffsetMin - 360) * 60000),
         env.DB.prepare(
           'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
         )
@@ -391,6 +374,7 @@ async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, r
         base.maxRingTs,
         base.allTimeEvents,
         {
+          ring5: base.ring.name === 'Oura Ring 5',
           ringBootMs: base.ringBootMs,
           prevEveningRows: prevEveningRes.results || [],
           tzOffsetMin,
@@ -435,7 +419,7 @@ const MCP_TOOLS = [
   {
     name: 'get_fitness_context_brief',
     description:
-      'Get a complete, single-call coaching snapshot of Sawyer\'s current biometric state: athlete profile, ring sync/battery freshness, today\'s heart rate, HRV, steps, active/total calories burned, peak MET effort, skin temperature, sleep (if available), detected high-effort workout bouts today, and multi-day averages. Ideal starting point for fitness, recovery, or nutrition agents.',
+      'Get a complete, single-call coaching snapshot of the current biometric state: athlete profile, ring sync/battery freshness, today\'s heart rate, HRV, steps, active/total calories burned, peak MET effort, skin temperature, sleep (if available), detected high-effort workout bouts today, and multi-day averages. Ideal starting point for fitness, recovery, or nutrition agents.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -455,7 +439,7 @@ const MCP_TOOLS = [
   {
     name: 'get_daily_summary',
     description:
-      'Get decoded Oura Ring 4 daily biometric summary for today or a specific date (YYYY-MM-DD): heart rate (latest/resting/avg/min/max), HRV (RMSSD), steps, distance, active and total calories burned, active/vigorous minutes, peak MET, skin temperature, SpO2, respiratory rate, and sleep.',
+      'Get decoded Oura Ring daily biometric summary for today or a specific date (YYYY-MM-DD): heart rate (latest/resting/avg/min/max), HRV (RMSSD), steps, distance, active and total calories burned, active/vigorous minutes, peak MET, skin temperature, SpO2, respiratory rate, and sleep.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -617,7 +601,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'list_available_dates',
-    description: 'List all dates with synced Oura Ring 4 data in Cloudflare D1 and their raw event counts.',
+    description: 'List all dates with synced Oura Ring data in Cloudflare D1 and their raw event counts.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -884,7 +868,7 @@ const MCP_RESOURCES = [
   {
     uri: 'oura://today',
     name: 'Today\'s Biometrics',
-    description: 'Live decoded Oura Ring 4 daily summary for today (HR, HRV, steps, calories, temp, sleep).',
+    description: 'Live decoded Oura Ring daily summary for today (HR, HRV, steps, calories, temp, sleep).',
     mimeType: 'application/json',
   },
   {
@@ -1181,6 +1165,8 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
         latencyMin: sl.latencyMin,
         restfulnessPct: sl.restfulnessPct,
         respiratoryRateBpm: summary.breathAvg,
+        respiratoryRateSource: summary.breathSource,
+        respiratoryRateWindows: summary.breathWindows,
         spo2AvgPct: summary.spo2Avg,
         recoveryVitals: {
           lowestHrBpm: sl.lowestHrBpm,
@@ -1207,7 +1193,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     case 'get_readiness_and_recovery': {
       const baselineDays = Math.max(3, Math.min(30, Number(args.baseline_days ?? 14)));
       const [{ ring, summary }, trends] = await Promise.all([
-        loadDaySummary(env, date, '0x59', tzOffsetMin),
+        loadDaySummary(env, date, undefined, tzOffsetMin),
         loadMultiDayTrends(env, baselineDays + 1, tzOffsetMin),
       ]);
 
@@ -1306,7 +1292,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
 
     case 'get_daytime_stress_and_zones': {
       const bucketMinutes = Math.max(5, Math.min(60, Number(args.bucket_minutes ?? 15)));
-      const { summary } = await loadDaySummary(env, date, '0x59', tzOffsetMin);
+      const { summary } = await loadDaySummary(env, date, undefined, tzOffsetMin);
       const allSeries = summary.heartRate?.series || [];
       const sleepStart = summary.sleep?.bedtimeMs ?? null;
       const sleepEnd = summary.sleep?.wakeTimeMs ?? null;
@@ -1511,7 +1497,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     case 'get_activities': {
       const specificDate = typeof args.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : null;
       if (specificDate) {
-        const { summary } = await loadDaySummary(env, specificDate, '0x59', tzOffsetMin);
+        const { summary } = await loadDaySummary(env, specificDate, undefined, tzOffsetMin);
         const b = summary.dayStrain.breakdown;
         return {
           date: specificDate,
@@ -1603,15 +1589,15 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       } else {
         const res = await env.DB.prepare(
           `INSERT INTO activities (ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at)
-           VALUES ('0x59', ?, ?, ?, ?, ?, ?, ?, ?, 'mcp', ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'mcp', ?, ?)`
         )
-          .bind(date, startMs, endMs, meta.type, title, intensity, status, notes, now, now)
+          .bind(env.RING_ID || '0x59', date, startMs, endMs, meta.type, title, intensity, status, notes, now, now)
           .run();
         id = Number(res.meta?.last_row_id || 0);
       }
 
       // Reload decoded day so the agent immediately gets the updated workout & ambient strain
-      const { summary } = await loadDaySummary(env, date, '0x59', tzOffsetMin);
+      const { summary } = await loadDaySummary(env, date, undefined, tzOffsetMin);
       const saved = summary.activities.find((a) => a.id === id) || null;
       return {
         ok: true,
@@ -1830,7 +1816,7 @@ export async function handleMcpRequest(req: Request, env: Env): Promise<Response
         id: null,
         error: {
           code: -32001,
-          message: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN> or ?token=<MCP_TOKEN>.',
+          message: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
         },
       },
       401

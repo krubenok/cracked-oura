@@ -1,4 +1,7 @@
-import { decodeDaySummary, getActivityMeta, type ActivityRow, type RawEventRow, type UserProfile } from './decoder';
+import { dateCounts, dayEvents, ensureEventIndex, totals } from './event-index';
+import { verifyAccess } from './access';
+import { priorSleepNights } from './sleep-baseline';
+import { decodeDaySummary, getActivityMeta, type ActivityRow, type UserProfile } from './decoder';
 import { handleMcpRequest } from './mcp';
 import {
   checkApiReadAuth,
@@ -42,7 +45,7 @@ function jsonResponse(data: unknown, status = 200): Response {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'private, no-store',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
@@ -85,6 +88,32 @@ function checkBearerAuth(req: Request, env: Env): boolean {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+
+    const access = Boolean(env.ACCESS_HOST || env.ACCESS_ISSUER || env.ACCESS_AUD || env.ACCESS_EMAIL);
+    const dashboard = access && url.hostname === env.ACCESS_HOST;
+    if ((access || env.REQUIRE_AUTH === 'true') && (!env.SYNC_TOKEN || !env.MCP_TOKEN ||
+        (access ? !env.ACCESS_HOST || !env.ACCESS_AUD || !env.ACCESS_EMAIL || !env.ACCESS_ISSUER : !env.DASHBOARD_PASSWORD))) {
+      return jsonResponse({ ok: false, error: 'Authentication configuration incomplete' }, 503);
+    }
+
+    // The app and MCP retain their own bearer authentication. Access protects
+    // the entire browser hostname, including all same-origin API requests.
+    if (dashboard) {
+      if (!(await verifyAccess(req, env))) return new Response('Forbidden', {status: 403});
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.get('Origin') !== url.origin) {
+        return new Response('Forbidden', {status: 403});
+      }
+      if (url.pathname.startsWith('/auth/') || url.pathname.startsWith('/mcp')) {
+        return new Response('Not found', {status: 404});
+      }
+    } else if (access && !url.pathname.startsWith('/api/') && !['/mcp', '/mcp/'].includes(url.pathname)) {
+      if (req.method === 'GET' && ['/', '/index.html'].includes(url.pathname)) {
+        return Response.redirect('https://' + env.ACCESS_HOST + '/', 302);
+      }
+      return new Response('Not found', {status: 404});
+    }
+
+    const canRead = () => dashboard || (access ? checkBearerAuth(req, env) : checkApiReadAuth(req, env));
 
     // MCP Streamable HTTP endpoint (/mcp)
     if (url.pathname === '/mcp' || url.pathname === '/mcp/') {
@@ -137,33 +166,34 @@ export default {
 
       // GET /api/state?date=YYYY-MM-DD&tz=480 (Bearer SYNC_TOKEN or signed dashboard session cookie)
       if (req.method === 'GET' && url.pathname === '/api/state') {
-        if (!(await checkApiReadAuth(req, env))) {
+        if (!(await canRead())) {
           return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
         }
         const tzOffset = Number(url.searchParams.get('tz') ?? 480); // default PST
         const today = utcOrOffsetDate(tzOffset);
         const selectedDate = url.searchParams.get('date') || today;
         const prevDay = prevDateKey(selectedDate);
-        const ringId = url.searchParams.get('ringId') || '0x59';
+        const ringId = url.searchParams.get('ringId') || env.RING_ID || '0x59';
 
+        // Only automatic browser polls send this timestamp. A direct
+        // refresh always reads the latest profile, activities and tags.
+        const since = Number(url.searchParams.get('since'));
+        if (dashboard && since > 0 && selectedDate === today) {
+          const lastSync = await env.DB.prepare('SELECT last_sync_at FROM ring_status WHERE ring_id = ?')
+            .bind(ringId).first<number>('last_sync_at');
+          if (lastSync === since) return new Response(null, {status: 204, headers: {'Cache-Control': 'no-store'}});
+        }
+        await ensureEventIndex(env.DB);
         const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes, activitiesRes, priorSleepRes] = await Promise.all([
           env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
             .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
           env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
             .bind(ringId)
             .first<Record<string, unknown>>(),
-          env.DB.prepare('SELECT DISTINCT day_key FROM ring_events WHERE ring_id = ? ORDER BY day_key ASC')
-            .bind(ringId)
-            .all<{ day_key: string }>(),
-          env.DB.prepare('SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? ORDER BY ring_ts ASC')
-            .bind(ringId, selectedDate)
-            .all<RawEventRow>(),
-          env.DB.prepare("SELECT tag, ring_ts, event_time_ms, day_key, hex FROM ring_events WHERE ring_id = ? AND day_key = ? AND tag IN ('0x6a','0x5d') ORDER BY ring_ts ASC")
-            .bind(ringId, prevDay)
-            .all<RawEventRow>(),
-          env.DB.prepare('SELECT COUNT(*) as total, COALESCE(MAX(ring_ts), 0) as max_ts FROM ring_events WHERE ring_id = ?')
-            .bind(ringId)
-            .first<{ total: number; max_ts: number }>(),
+          dateCounts(env.DB, ringId),
+          dayEvents(env.DB, ringId, selectedDate),
+          dayEvents(env.DB, ringId, prevDay, Date.parse(selectedDate + 'T00:00:00Z') + (tzOffset - 360) * 60000),
+          totals(env.DB, ringId),
           env.DB.prepare('SELECT id, day_key, event_time_ms, label, category, notes, source FROM user_tags WHERE day_key = ? ORDER BY event_time_ms ASC')
             .bind(selectedDate)
             .all<{
@@ -179,9 +209,7 @@ export default {
             .bind(ringId, selectedDate)
             .all<ActivityRow>()
             .catch(() => ({ results: [] as ActivityRow[] })),
-          env.DB.prepare("SELECT COUNT(DISTINCT day_key) as nights FROM ring_events WHERE ring_id = ? AND day_key < ? AND tag = '0x6a'")
-            .bind(ringId, selectedDate)
-            .first<{ nights: number }>(),
+          priorSleepNights(env.DB, ringId, selectedDate, tzOffset),
         ]);
 
         const profile = normalizeProfile(profileRow);
@@ -197,17 +225,35 @@ export default {
           metaRes?.max_ts || 0,
           metaRes?.total || 0,
           {
+            ring5: statusRow?.name === 'Oura Ring 5',
             ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null,
             prevEveningRows: prevEveningRes.results || [],
             tzOffsetMin: tzOffset,
             activities: activitiesRes.results || [],
-            priorSleepNights: Number(priorSleepRes?.nights ?? 0),
+            priorSleepNights: priorSleepRes,
           }
         );
 
+        // Historical reports only need a few numbers. Keep full timelines,
+        // device identifiers and journal entries out of these responses.
+        if (url.searchParams.get('view') === 'report') {
+          return jsonResponse({
+            date: selectedDate,
+            hasData: summary.totalEvents > 0,
+            partial: summary.isPartialDay,
+            sleep: summary.sleep?.durationMin ?? null,
+            hrv: summary.sleep?.avgHrvMs ?? null,
+            lowHr: summary.sleep?.lowestHrBpm ?? null,
+            breathing: summary.breathAvg,
+            breathSource: summary.breathSource,
+            steps: summary.totalSteps,
+            active: summary.activeKcal,
+          });
+        }
+
         const ring = {
           id: ringId,
-          name: (statusRow?.name as string) || 'Oura Ring 4',
+          name: (statusRow?.name as string) || 'Oura Ring',
           status: statusRow?.last_sync_at ? 'connected' : 'disconnected',
           authenticated: Boolean(statusRow?.last_sync_at),
           syncing: false,
@@ -225,10 +271,10 @@ export default {
               }
             : null,
           version: {
-            api: (statusRow?.api_version as string) || '2.0.0',
-            firmware: (statusRow?.firmware as string) || '2.7.0',
-            bootloader: (statusRow?.bootloader as string) || '1.0.1',
-            btStack: (statusRow?.bt_stack as string) || '5.0.15',
+            api: (statusRow?.api_version as string) || 'unknown',
+            firmware: (statusRow?.firmware as string) || 'unknown',
+            bootloader: (statusRow?.bootloader as string) || 'unknown',
+            btStack: (statusRow?.bt_stack as string) || 'unknown',
             mac: (statusRow?.mac as string) || '00:00:00:00:00:00',
           },
         };
@@ -261,15 +307,15 @@ export default {
         }
 
         const body = (await req.json()) as IngestBody;
-        const ringId = body.ringId || '0x59';
+        const ringId = body.ringId || env.RING_ID || '0x59';
         const tzOffsetMin = typeof body.tzOffsetMin === 'number' ? body.tzOffsetMin : 480;
         const now = Date.now();
         let inserted = 0;
 
         // Maintain exact hardware ring boot epoch (ms) so cross-midnight events get their true day_key
-        const existingStatus = await env.DB.prepare('SELECT ring_boot_ms FROM ring_status WHERE ring_id = ?')
+        const existingStatus = await env.DB.prepare('SELECT ring_boot_ms, on_charger FROM ring_status WHERE ring_id = ?')
           .bind(ringId)
-          .first<{ ring_boot_ms: number | null }>();
+          .first<{ ring_boot_ms: number | null; on_charger: number }>();
         let ringBootMs: number | null =
           existingStatus?.ring_boot_ms != null && existingStatus.ring_boot_ms > 0
             ? Number(existingStatus.ring_boot_ms)
@@ -297,7 +343,7 @@ export default {
               const trueDayKey = ringBootMs !== null && e.ringTs > 0
                 ? utcOrOffsetDate(tzOffsetMin, trueMs)
                 : e.dayKey;
-              return stmt.bind(ringId, e.tag, e.ringTs, e.eventTimeMs, trueDayKey, e.hex.toLowerCase());
+              return stmt.bind(ringId, e.tag, e.ringTs, trueMs, trueDayKey, e.hex.toLowerCase());
             });
             const results = await env.DB.batch(batch);
             for (const r of results) {
@@ -329,15 +375,15 @@ export default {
           )
             .bind(
               ringId,
-              s.name ?? 'Oura Ring 4',
-              s.firmware ?? '2.7.0',
-              s.api ?? '2.0.0',
-              s.bootloader ?? '1.0.1',
-              s.btStack ?? '5.0.15',
+              s.name ?? 'Oura Ring',
+              s.firmware ?? 'unknown',
+              s.api ?? 'unknown',
+              s.bootloader ?? 'unknown',
+              s.btStack ?? 'unknown',
               s.mac ?? '00:00:00:00:00:00',
               s.batteryLevel ?? null,
               s.chargeState ?? null,
-              s.onCharger ? 1 : 0,
+              s.onCharger == null ? (existingStatus?.on_charger ?? 0) : Number(s.onCharger),
               s.fullyCharged ? 1 : 0,
               s.rssi ?? null,
               now,
@@ -347,11 +393,8 @@ export default {
             .run();
         }
 
-        const meta = await env.DB.prepare(
-          'SELECT COUNT(*) as total, COALESCE(MAX(ring_ts), 0) as max_ts FROM ring_events WHERE ring_id = ?'
-        )
-          .bind(ringId)
-          .first<{ total: number; max_ts: number }>();
+        await ensureEventIndex(env.DB);
+        const meta = await totals(env.DB, ringId);
 
         return jsonResponse({
           ok: true,
@@ -363,10 +406,10 @@ export default {
 
       // GET /api/activities?date=YYYY-MM-DD (list stored activities)
       if (req.method === 'GET' && url.pathname === '/api/activities') {
-        if (!(await checkApiReadAuth(req, env))) {
+        if (!(await canRead())) {
           return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
         }
-        const ringId = url.searchParams.get('ringId') || '0x59';
+        const ringId = url.searchParams.get('ringId') || env.RING_ID || '0x59';
         const date = url.searchParams.get('date');
         const rows = date
           ? await env.DB.prepare(
@@ -380,7 +423,7 @@ export default {
 
       // POST /api/activities (create confirmed or dismissed activity)
       if (req.method === 'POST' && url.pathname === '/api/activities') {
-        if (!(await checkApiReadAuth(req, env))) {
+        if (!(await canRead())) {
           return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
         }
         const body = (await req.json()) as {
@@ -396,7 +439,7 @@ export default {
           source?: string;
           tzOffsetMin?: number;
         };
-        const ringId = body.ringId || '0x59';
+        const ringId = body.ringId || env.RING_ID || '0x59';
         const startMs = Math.round(Number(body.startMs));
         const endMs = Math.round(Number(body.endMs));
         if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
@@ -430,7 +473,7 @@ export default {
 
       // PUT /api/activities/:id (update activity)
       if (req.method === 'PUT' && url.pathname.startsWith('/api/activities/')) {
-        if (!(await checkApiReadAuth(req, env))) {
+        if (!(await canRead())) {
           return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
         }
         const id = Number(url.pathname.slice('/api/activities/'.length));
@@ -482,7 +525,7 @@ export default {
 
       // DELETE /api/activities/:id
       if (req.method === 'DELETE' && url.pathname.startsWith('/api/activities/')) {
-        if (!(await checkApiReadAuth(req, env))) {
+        if (!(await canRead())) {
           return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
         }
         const id = Number(url.pathname.slice('/api/activities/'.length));
@@ -515,6 +558,15 @@ export default {
         return jsonResponse({ ok: true, service: 'cracked-oura-cloudflare', now: Date.now() });
       }
 
+      if (access) {
+        if (!dashboard || url.pathname.startsWith('/api/')) return new Response('Not found', {status: 404});
+        const asset = await env.ASSETS.fetch(req);
+        const response = new Response(asset.body, asset);
+        response.headers.set('Cache-Control', 'private, no-store');
+        response.headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+        return response;
+      }
+
       // Serve static dashboard assets (gated by DASHBOARD_PASSWORD if configured)
       if (env.DASHBOARD_PASSWORD && !(await hasValidSession(req, env))) {
         return renderLoginPage();
@@ -522,6 +574,12 @@ export default {
       return env.ASSETS.fetch(req);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Internal error';
+      if (/exceeded D1.*daily row (read|write) limit/i.test(msg)) {
+        const resetAt = (Math.floor(Date.now() / 86400000) + 1) * 86400000;
+        const response = jsonResponse({ ok: false, error: 'D1_DAILY_LIMIT', resetAt }, 503);
+        response.headers.set('Retry-After', new Date(resetAt).toUTCString());
+        return response;
+      }
       return jsonResponse({ ok: false, error: msg }, 500);
     }
   },

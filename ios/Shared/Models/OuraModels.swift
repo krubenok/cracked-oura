@@ -60,7 +60,7 @@ public struct AdvFlags: Codable, Equatable, Sendable {
 
 public struct BatteryInfo: Codable, Equatable, Sendable {
     public let level: Int
-    public let chargeState: Int
+    public let chargeState: Int?
     public let updatedAt: Double
 }
 
@@ -69,7 +69,7 @@ public struct RingVersion: Codable, Equatable, Sendable {
     public let firmware: String
     public let bootloader: String
     public let btStack: String
-    public let mac: String
+    public let mac: String?
 }
 
 public struct HRZoneMinutes: Codable, Equatable, Sendable {
@@ -276,6 +276,7 @@ public struct DaySummary: Codable, Equatable, Sendable {
     public let hrvRmssd: Int?
     public let spo2Avg: Double?
     public let breathAvg: Double?
+    public let breathSource: String?
     public let sleep: SleepSummary?
     public let latestTemp: TempPoint?
     public let tempSeries: [TempPoint]
@@ -304,6 +305,7 @@ public struct DaySummary: Codable, Equatable, Sendable {
         hrvRmssd: nil,
         spo2Avg: nil,
         breathAvg: nil,
+        breathSource: nil,
         sleep: nil,
         latestTemp: nil,
         tempSeries: [],
@@ -479,7 +481,7 @@ public struct IngestStatusPayload: Codable, Equatable, Sendable {
     public let rssi: Int?
 
     public init(
-        name: String? = "Oura Ring 4",
+        name: String? = "Oura Ring",
         firmware: String? = nil,
         api: String? = nil,
         bootloader: String? = nil,

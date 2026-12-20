@@ -49,6 +49,7 @@ public struct AppFeature {
         public var bleStatus: OuraBLEStatus = .idle
         public var isLoadingCloud: Bool = false
         public var isLiveActivityActive: Bool = false
+        public var showPulse = false
         public var showSettings: Bool = false
         public var showCalendarSheet: Bool = false
         public var activityDraft: ActivityTagDraft?
@@ -58,9 +59,9 @@ public struct AppFeature {
         public var lastSyncedRingTs: Int = UserDefaults.standard.integer(forKey: "oura_last_ring_ts")
 
         // Persisted configuration
-        public var workerURL: String = UserDefaults.standard.string(forKey: "cf_worker_url") ?? LocalConfig.workerURL
-        public var syncToken: String = UserDefaults.standard.string(forKey: "cf_sync_token") ?? LocalConfig.syncToken
-        public var ringAuthKeyHex: String = UserDefaults.standard.string(forKey: "oura_auth_key") ?? LocalConfig.ringAuthKeyHex
+        public var workerURL: String = DeviceSettings.workerURL
+        public var syncToken: String = DeviceSettings.syncToken
+        public var ringAuthKeyHex: String = DeviceSettings.ringKey
         public var lockedRingTag: String = UserDefaults.standard.string(forKey: "oura_ring_tag") ?? LocalConfig.lockedRingTag
 
         public var selectedDateKey: String {
@@ -89,6 +90,7 @@ public struct AppFeature {
         case pullToRefresh
         case triggerBLESync
         case fetchCloudState(String?)
+        case restoreSnapshot(OuraStateResponse)
         case cloudStateResponse(Result<OuraStateResponse, Error>)
         case bleEvent(OuraBLEEvent)
         case ingestResponse(Result<IngestResponse, Error>)
@@ -115,6 +117,7 @@ public struct AppFeature {
         public static func == (lhs: Action, rhs: Action) -> Bool {
             switch (lhs, rhs) {
             case (.binding(let a), .binding(let b)): return a == b
+            case let (.restoreSnapshot(a), .restoreSnapshot(b)): return a == b
             case (.onAppear, .onAppear),
                  (.pullToRefresh, .pullToRefresh),
                  (.triggerBLESync, .triggerBLESync),
@@ -166,8 +169,23 @@ public struct AppFeature {
             case .binding:
                 return .none
 
+            case let .restoreSnapshot(snapshot):
+                guard state.ring == nil, state.selectedDateKey == snapshot.summary.selectedDate else { return .none }
+                state.profile = snapshot.profile
+                state.ring = snapshot.ring
+                state.summary = snapshot.summary
+                state.tags = snapshot.tags ?? []
+                return .none
+
             case .onAppear:
+                let base = state.workerURL, token = state.syncToken, ring = "0x" + state.lockedRingTag
                 return .merge(
+                    .run { send in
+                        if let data = try? await SyncOutbox.shared.snapshot(base, token, ring),
+                           let saved = try? JSONDecoder().decode(OuraStateResponse.self, from: data) {
+                            await send(.restoreSnapshot(saved))
+                        }
+                    },
                     .send(.fetchCloudState(state.selectedDateKey)),
                     .run { send in
                         let running = await liveActivity.isLiveActivityRunning()
@@ -183,8 +201,9 @@ public struct AppFeature {
                 )
 
             case .triggerBLESync:
-                guard !state.isSyncing else { return .none }
+                guard !state.showPulse, !state.isSyncing else { return .none }
                 state.hasTriggeredInitialSync = true
+                guard !state.ringAuthKeyHex.isEmpty else { return .none }
                 let authKey = state.ringAuthKeyHex
                 let ringTag = state.lockedRingTag
                 let lastTs = max(state.lastSyncedRingTs, state.summary.maxRingTs)
@@ -440,10 +459,11 @@ public struct AppFeature {
                 return .run { _ in await haptics.error() }
 
             case .saveSettings:
-                UserDefaults.standard.set(state.workerURL, forKey: "cf_worker_url")
-                UserDefaults.standard.set(state.syncToken, forKey: "cf_sync_token")
-                UserDefaults.standard.set(state.ringAuthKeyHex, forKey: "oura_auth_key")
-                UserDefaults.standard.set(state.lockedRingTag, forKey: "oura_ring_tag")
+                guard DeviceSettings(workerURL: state.workerURL, syncToken: state.syncToken,
+                                     ringKey: state.ringAuthKeyHex, ringTag: state.lockedRingTag).save() else {
+                    state.errorMessage = "Check the HTTPS URL, ring settings, and Keychain access."
+                    return .none
+                }
                 state.showSettings = false
                 return .merge(
                     .run { _ in await haptics.success() },

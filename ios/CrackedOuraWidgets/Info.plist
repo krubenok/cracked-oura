@@ -25,5 +25,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>OuraKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(OURA_BUNDLE_ID).shared</string>
 </dict>
 </plist>
