@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="metal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0" stop-color="#0F5D9F"/>
+      <stop offset=".14" stop-color="#229BC1"/>
+      <stop offset=".36" stop-color="#8BF9F4"/>
+      <stop offset=".52" stop-color="#CBFFFF"/>
+      <stop offset=".76" stop-color="#47BEE1"/>
+      <stop offset="1" stop-color="#197298"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(512 512) rotate(-37)">
+    <path fill="url(#metal)" fill-rule="evenodd" d="M-400 -82a400 268 0 0 0 800 0v164a400 268 0 0 1 -800 0Z"/>
+  </g>
+</svg>

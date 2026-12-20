@@ -2,6 +2,31 @@
 
 These results cover one Ring 5 running firmware 2.2.14. The Mac and companion use Bluetooth and a personal Worker. No Oura cloud requests or membership credentials are involved. [Oura lists the same membership features for Ring 4 and Ring 5](https://support.ouraring.com/hc/en-us/articles/50997181300243-Discover-Oura-Ring-5). Ring 5 has two photodetectors and stores up to three days of data. Sync at least daily to leave room for missed connections.
 
+## What changed from Ring 4
+
+The same service UUID and packet framing let us reuse the Ring 4 transport. Three changes made the Ring 5 practical to use. We separated discovery from enrollment, checked measurements against other streams on the same ring, and made the phone keep records through network failures.
+
+### Getting a reliable connection
+
+1. **Identify the ring.** With the other client disconnected, we observed the same six-byte manufacturer layout as Ring 4. The generation byte still read `04`. We verified the tag by moving the ring on and off a powered charger, then checked the device version after connection. Neither the advertised name nor the one-byte tag alone identifies a particular ring.
+2. **Separate the two services.** Standard heart rate notifications worked with the original phone pairing intact. The proprietary version request also worked, but the battery request returned an authentication requirement. A Bluetooth connection alone was insufficient for history sync.
+3. **Keep the working enrollment.** On this newly paired test unit the owner chose to reset once to enroll the local client. That left a stale Mac Bluetooth bond. Clearing that stale bond and accepting the macOS pairing prompt allowed enrollment to proceed. A second connection with the saved key proved it was reusable. Preserve the key and any working OS pairings after this step.
+4. **Finish each download.** The initial history took multiple requests. The bridge reads up to 200 events per page, checks that the ring clock advances while records remain, and ignores duplicates. A stalled page now ends the session with an error instead of retrying forever.
+5. **Hand off to the phone.** We stopped the Mac bridge, configured the same ring tag and device key on the iPhone and started the first phone connection on the charger. The phone then synced again while worn. No second reset was needed. Background refresh improved when the app remembered the previously authenticated CoreBluetooth peripheral.
+
+The Mac selects Ring 5 handling from the enrollment file's `ringTag`. The iPhone identifies the tested Ring 5 by device API `2.1.0` and reports `Oura Ring 5` to the Worker. The hosted decoder uses that reported model to select the packed formats. This is why an old Ring 4 key file or a custom client that sends only a generic ring name can give incomplete results.
+
+### Troubleshooting
+
+| Symptom | What to check first |
+| --- | --- |
+| No advertisements | Disconnect the other Bluetooth client, keep the ring nearby and try a powered charger. A charger helped initial discovery but later syncs worked off it. |
+| Peer removed pairing information | After an intentional reset, remove only the stale Bluetooth entry on the affected host. |
+| Encryption is insufficient | Check for an OS pairing prompt. Let the OS complete pairing before trying again. |
+| Battery requires authentication | Confirm the client has the owner’s existing enrollment key. Preserve that key during troubleshooting. |
+| Live heart rate has no contact | Wear the ring snugly with the orientation mark toward the palm and wait for contact. A notification count alone cannot establish a valid BPM. |
+| Ring read succeeds but upload fails | Check the API response and [database status](#database-usage-and-interrupted-uploads). A successful Bluetooth read and a successful upload are separate events. |
+
 ## Authenticated sync
 
 For an enrolled ring, keep the existing private `oura-key.json` and run these commands from the repository root. Use Node.js 22.19+ with built-in TypeScript support for the shared decoder. The first two lines build the scanner. Rebuild after scanner changes.
@@ -15,6 +40,8 @@ node server.mjs --sync
 The command waits for a connectable advertisement with the saved tag, authenticates, reads the battery and pages through history. Check for `remaining: 0`. If it times out, bring the ring close to the Mac, stop competing clients and retry. Use the charger if necessary. Keep the OS bond intact. For the local dashboard, run `node server.mjs` and open <http://127.0.0.1:4173>. Its periodic refresh runs while a tab is open. Use one sync client at a time.
 
 Only for an owner setting up an **already unpaired** Ring 5 in pairing mode, use the discovery instructions below to identify the current manufacturer frame. A [factory reset](https://support.ouraring.com/hc/en-us/articles/360025446854-Factory-Reset-an-Oura-Product) erases unsynced history. Do not reset an enrolled ring to refresh data. The one-time enrollment command is `node server.mjs --pair "$frame"`. It checks the pairing bit, API 2.1.0 and firmware 2.2.14, and refuses to replace an existing key. Accept only the expected OS pairing prompt. If enrollment is interrupted, retain the saved file and try `--sync` first. Back up the key privately. Keep key files and raw history out of Git.
+
+## Feature verification
 
 | Capability | Evidence on this ring |
 | --- | --- |
@@ -37,6 +64,18 @@ Steps, distance, energy, activity detection, sleep stages and scores are estimat
 - The Worker exposes the two unpacked arrays in `summary.packedMotion` and `summary.packedTemperature`. The first post-midnight packet can include samples from the preceding evening. Use the individual sample timestamps for charts.
 
 Run `node tests/coverage.mjs` on the Mac to check the match rates against local history. It reports aggregate match counts and the median absolute difference between the 0x5d summaries and heart rates estimated from 0x60 beat intervals. These are consistency checks across ring streams, not an independent calibration.
+
+### How we checked the decoder
+
+These comparisons use a single capture. They test timing and agreement between records, without exposing the owner’s individual readings. Run `node tests/coverage.mjs` with your own local event log to repeat them.
+
+| Comparison | Result | Decoder choice |
+| --- | --- | --- |
+| Packed motion `0x6b` vs. detailed `0x47` | All 162 nonzero packed windows lined up with detailed movement within 6.5 seconds. Some detailed windows had no packed match. | Include quiet packed windows for coverage. Count steps only once from detailed movement. |
+| Packed temperature `0x75` vs. channel one of `0x46` | 452 of 483 paired samples agreed within 0.1 °C. | Use the first channel as the primary temperature signal. Keep the packed series separate. |
+| Interbeat intervals `0x60` vs. five-minute summaries `0x5d` | Across 97 windows, median absolute disagreement was 0.49 BPM. | Use interval durations for beat timing. Packet arrival times reflect batching. |
+
+The overnight upload also contained a late `0x76` interval. When the ring supplies valid start and end times, the decoder uses them to exclude post-wake HRV from the sleep summary. Six valid heart rate and HRV pairs can establish a night in the absence of `0x6a`. An earlier morning summary may change after the final interval arrives.
 
 ## Personal Worker and iPhone
 
@@ -91,11 +130,25 @@ The Duo saves each pending upload on the phone before transmission. It retries o
 
 [Cloudflare counts scanned rows](https://developers.cloudflare.com/d1/platform/pricing/). At the daily limit, the Worker returns HTTP 503 with `D1_DAILY_LIMIT` and a `Retry-After` header for midnight UTC. The web page pauses automatic refresh until then. Open the app after the reset to retry immediately. The local D1 suite measures row counts for an 8,403-event fixture and checks that duplicate and concurrent submissions preserve the correct totals.
 
+#### What the D1 outage taught us
+
+The phone could still read the ring while the Worker rejected both uploads and state requests. The old app displayed `NSURLErrorDomain -1011` for any unsuccessful HTTP response. An authenticated request exposed the D1 daily read limit. [D1 Query Insights](https://developers.cloudflare.com/d1/observability/metrics-analytics/) showed that counting every stored record after each upload was the largest cost. Looking up available dates and reloading timelines every 20 seconds also scanned history repeatedly.
+
+The new Worker updates the cache from newly inserted database IDs. Ring timestamps can arrive out of order, so the indexed position follows insertion order. The SQLite query uses the integer primary key range directly. Measuring `meta.rows_read` caught a query plan that still scanned history when grouping through a secondary index.
+
+| Operation | Measured result |
+| --- | --- |
+| Synthetic history of 8,403 events | Three old state queries scanned 25,209 rows together. A complete repeat request with the cache ready scanned 31. The first build cost 50,470 reads including setup and the initial request. |
+| Synthetic upload | A 40-record upload used 315 reads. Repeating the same upload used 52 and preserved the total. |
+| Live verification after recovery | The running total and unchanged-dashboard check each read one row. Reading the 19 cached pages covered 8,603 events for the selected day. |
+
+The first successful retry delivered 438 queued records. The next sync added 1,165 more. The resulting 10,006 events agreed with the sum of daily counts, and the cached latest timestamp matched the original log. The test covered replay through a real outage. Future costs depend on record volume and how often clients request history.
+
 ### Background refresh
 
 Open Oura Local once after installation. In Ring Settings, the Background sync section shows the latest schedule request and the actual outcome separately. After at least one minute in the background, bringing the app to the foreground also requests a sync. Pull down for an immediate refresh.
 
-The app asks iOS for a refresh no sooner than 30 minutes after backgrounding. [Apple controls the timing](https://developer.apple.com/documentation/backgroundtasks/bgtaskrequest/earliestbegindate). After a successful foreground authentication, a background task can reconnect to that CoreBluetooth identifier directly while scanning for the ring. It still authenticates with the ring on each session. If no fresh advertisement arrives, the charger flag is the last known state. A long background download can upload a partial batch, and the next connection resumes at the last uploaded tick. The Worker ignores duplicates. On the test Duo the first scan-only background run ended incomplete. With the cached peripheral path installed, iOS later recorded a completed scheduled sync and D1 accepted new data at the same time. Future refresh intervals remain under iOS control.
+The app asks iOS for a refresh no sooner than 30 minutes after backgrounding. [Apple controls the timing](https://developer.apple.com/documentation/backgroundtasks/bgtaskrequest/earliestbegindate). After a successful foreground authentication, a background task can reconnect to that CoreBluetooth identifier directly while scanning for the ring. It still authenticates with the ring on each session. If no fresh advertisement arrives, the charger flag is the last known state. A long background download can upload a partial batch, and the next connection resumes at the last uploaded tick. The Worker ignores duplicates. On the test iPhone, the first scan-only background run ended incomplete. With the cached peripheral path installed, iOS later recorded a completed scheduled sync and D1 accepted new data at the same time. Future refresh intervals remain under iOS control.
 
 ### Read-only sensor status
 

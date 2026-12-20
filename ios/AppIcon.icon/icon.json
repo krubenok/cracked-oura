@@ -1,0 +1,237 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.03137,0.39608,0.46667,1.00000",
+          "srgb:0.03529,0.05882,0.20392,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.04314,0.10980,0.18039,1.00000",
+          "srgb:0.00784,0.01961,0.03529,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": "automatic"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Optical array",
+      "layers": [
+        {
+          "name": "Sensors",
+          "image-name": "Sensors.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.46275,1.00000,0.94510,1.00000",
+                  "srgb:0.14902,0.92549,0.79216,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.49020,0.90980,0.95686,1.00000",
+                  "srgb:0.21569,0.74118,1.00000,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.69020,0.69020,0.69020,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pulse",
+          "image-name": "Pulse.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.92157,1.00000,0.93333,1.00000",
+                  "srgb:0.40784,1.00000,0.52549,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.97255,1.00000,1.00000,1.00000",
+                  "srgb:0.54510,1.00000,0.68235,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.16
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.04
+      },
+      "specular": true
+    },
+    {
+      "name": "Polished edge",
+      "layers": [
+        {
+          "name": "Rim",
+          "image-name": "Rim.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:0.60784,1.00000,0.95686,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.76471,1.00000,0.98431,1.00000",
+                  "srgb:0.20784,0.95686,0.82745,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:0.87843,0.87843,0.87843,1.00000"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.27
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.08
+      },
+      "specular": true
+    },
+    {
+      "name": "Outer band",
+      "layers": [
+        {
+          "name": "Band",
+          "image-name": "Band.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.24706,0.92157,0.82353,1.00000",
+                  "srgb:0.06667,0.38431,0.72941,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.79608,0.79608,0.79608,1.00000",
+                  "srgb:0.44706,0.44706,0.44706,1.00000"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.12
+      },
+      "specular": true
+    },
+    {
+      "name": "Optical lining",
+      "layers": [
+        {
+          "name": "Interior",
+          "image-name": "Interior.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.05098,0.15686,0.32157,1.00000",
+                  "srgb:0.02745,0.80784,0.65098,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.02745,0.11373,0.21961,1.00000",
+                  "srgb:0.03137,0.49020,0.50588,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.31765,0.31765,0.31765,1.00000",
+                  "srgb:0.57255,0.57255,0.57255,1.00000"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.38
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.18
+      },
+      "specular": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
