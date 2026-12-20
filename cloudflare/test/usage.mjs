@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 // production handler with a small adapter to include first() query metadata.
 export async function measureReads(db, bundle) {
   const worker = (await import('data:text/javascript;base64,' + Buffer.from(bundle).toString('base64'))).default;
-  let reads = 0;
-  const count = result => { reads += result.meta.rows_read; return result; };
+  let reads = 0, writes = 0;
+  const count = result => { reads += result.meta.rows_read; writes += result.meta.rows_written; return result; };
   function wrap(stmt) {
     return {
       stmt,
@@ -54,14 +54,20 @@ export async function measureReads(db, bundle) {
     dayKey:'2026-03-08',hex:'460a'+(8404+i).toString(16).padStart(8,'0')+'900c900c900c',
   }))};
   reads = 0;
+  writes = 0;
   const reply = await call('ingest',batch);
   assert.equal(reply.inserted,40);
   assert.equal(reply.totalEvents,8443);
   const ingestReads = reads;
+  const ingestWrites = writes;
+  writes = 0;
   assert.ok(ingestReads < 500);
   reads = 0;
   assert.equal((await call('ingest',batch)).inserted,0);
   const retryReads = reads;
+  const retryWrites = writes;
+  assert.ok(ingestWrites <= 90, `40 new events cost ${ingestWrites} writes`);
+  assert.ok(retryWrites <= 5, `Replay cost ${retryWrites} writes`);
   const state = await call(path);
   assert.equal(state.summary.totalEvents,8443);
   assert.equal(state.summary.allTimeEvents,8443);
@@ -72,5 +78,5 @@ export async function measureReads(db, bundle) {
   assert.equal(after.summary.totalEvents,8444);
   assert.equal(after.summary.maxRingTs,8443);
   assert.equal(after.summary.allTimeEvents,8444);
-  console.log('D1 rows on synthetic 8,403-event history', {beforeMeta, oldDates, oldHistory, initialReads, warmReads, ingestReads, retryReads});
+  console.log('D1 rows on synthetic 8,403-event history', {beforeMeta, oldDates, oldHistory, initialReads, warmReads, ingestReads, retryReads, ingestWrites, retryWrites});
 }

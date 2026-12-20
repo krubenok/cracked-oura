@@ -332,19 +332,25 @@ export default {
             }
           }
 
-          // Batch in chunks of 80 statements for D1
-          const stmt = env.DB.prepare(
-            'INSERT OR IGNORE INTO ring_events (ring_id, tag, ring_ts, event_time_ms, day_key, hex) VALUES (?, ?, ?, ?, ?, ?)'
-          );
+          // D1 allows 100 parameters. Share one AUTOINCREMENT sequence
+          // update across up to 16 events, including on duplicate retries.
           for (let i = 0; i < body.events.length; i += 80) {
             const slice = body.events.slice(i, i + 80);
-            const batch = slice.map((e) => {
-              const trueMs = ringBootMs !== null && e.ringTs > 0 ? ringBootMs + e.ringTs * 100 : e.eventTimeMs;
-              const trueDayKey = ringBootMs !== null && e.ringTs > 0
-                ? utcOrOffsetDate(tzOffsetMin, trueMs)
-                : e.dayKey;
-              return stmt.bind(ringId, e.tag, e.ringTs, trueMs, trueDayKey, e.hex.toLowerCase());
-            });
+            const batch = [];
+            for (let j = 0; j < slice.length; j += 16) {
+              const group = slice.slice(j, j + 16);
+              const values = group.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
+              const args = group.flatMap(e => {
+                const trueMs = ringBootMs !== null && e.ringTs > 0 ? ringBootMs + e.ringTs * 100 : e.eventTimeMs;
+                const trueDayKey = ringBootMs !== null && e.ringTs > 0
+                  ? utcOrOffsetDate(tzOffsetMin, trueMs)
+                  : e.dayKey;
+                return [ringId, e.tag, e.ringTs, trueMs, trueDayKey, e.hex.toLowerCase()];
+              });
+              batch.push(env.DB.prepare(
+                `INSERT OR IGNORE INTO ring_events (ring_id, tag, ring_ts, event_time_ms, day_key, hex) VALUES ${values}`
+              ).bind(...args));
+            }
             const results = await env.DB.batch(batch);
             for (const r of results) {
               inserted += r.meta?.changes || 0;
