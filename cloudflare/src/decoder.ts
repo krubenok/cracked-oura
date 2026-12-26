@@ -1,3 +1,5 @@
+import { chartTimeline } from './mobile.ts';
+import { daytimeWindows, uniqueReadings } from './daytime.ts';
 import { unpackRing5, unpackIbis, estimateBreathing, type BeatPacket } from './ring5.ts';
 
 export interface RawEventRow {
@@ -133,12 +135,18 @@ function strainFromLoad(rawLoad: number): number {
   return Number(Math.min(21.0, Math.max(0.0, 21.0 * (Math.log1p(rawLoad / 45) / Math.log1p(45)))).toFixed(1));
 }
 
+// Decode without allocating a substring for every byte in a day of packets.
+const hexDigits = new Uint8Array(128);
+for (let n = 0; n < 16; n++) {
+  hexDigits[n.toString(16).charCodeAt(0)] = n;
+  hexDigits[n.toString(16).toUpperCase().charCodeAt(0)] = n;
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.trim();
-  const len = Math.floor(clean.length / 2);
-  const out = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  const out = new Uint8Array(clean.length >> 1);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = hexDigits[clean.charCodeAt(i*2)] << 4 | hexDigits[clean.charCodeAt(i*2+1)];
   }
   return out;
 }
@@ -166,6 +174,9 @@ export function decodeDaySummary(
   options?: {
     ring5?: boolean;
     fullSeries?: boolean;
+    health?: boolean;
+    timeline?: {start: number; end: number};
+    dayEnd?: number;
     ringBootMs?: number | null;
     prevEveningRows?: RawEventRow[];
     tzOffsetMin?: number;
@@ -189,7 +200,7 @@ export function decodeDaySummary(
     estMet: number;
   }> = [];
   const activityMets: Array<{ ringTs: number; ts: number; met: number }> = [];
-  const hrSeries: Array<{ ringTs: number; ts: number; bpm: number; min: number; max: number; beats: number }> = [];
+  const hrSeries: Array<{ sampleTick?: number; ringTs: number; ts: number; bpm: number; min: number; max: number; beats: number }> = [];
   const allHrBpms: number[] = [];
   const allIbis: number[] = [];
   const hrvSamples: number[] = [];
@@ -199,6 +210,7 @@ export function decodeDaySummary(
   const sleepPhaseCounts = { deep: 0, light: 0, rem: 0, awake: 0 };
   let sleepDurationMin = 0;
   let bedPeriod: {start: number; end: number} | undefined;
+  const sleepSignals: number[] = [];
   const overnightVitals: Array<{ ts: number; bpm: number; hrv: number }> = [];
   const sleepPeriodRecords: Array<{ ts: number; motion: number; sleepState: number; hr: number; breath: number }> = [];
 
@@ -213,8 +225,9 @@ export function decodeDaySummary(
   // Compute local midnight for selectedDate so sleep window spans [prevDay 18:00, selectedDate 15:00]
   const [selY, selM, selD] = selectedDate.split('-').map(Number);
   const selectedMidnightMs = Date.UTC(selY, selM - 1, selD, 0, 0, 0) + tzOffsetMin * 60000;
+  const nextMidnightMs = options?.dayEnd ?? selectedMidnightMs + 86400000;
   const sleepWindowStartMs = selectedMidnightMs - 6 * 3600000; // 6:00 PM previous evening
-  const sleepWindowEndMs = selectedMidnightMs + 15 * 3600000;  // 3:00 PM selected day
+  const sleepWindowEndMs = nextMidnightMs - 9 * 3600000;  // 3:00 PM selected day
 
   // Reconstruct true hardware-clock occurrence timestamps from ring_ts (100ms decisecond ticks).
   // event_time_ms is the BLE sync arrival time (>= true occurrence time), so the minimum
@@ -432,7 +445,8 @@ export function decodeDaySummary(
         const rmssd = payload[i + 1];
         if (bpm > 25 && bpm < 230) {
           allHrBpms.push(bpm);
-          hrSeries.push({ ringTs: row.ring_ts, ts: sampleMs, bpm, min: bpm, max: bpm, beats: 1 });
+          hrSeries.push({ ringTs: row.ring_ts, sampleTick: options?.health ? row.ring_ts - (pairCount - 1 - pairIdx) * 3000 : undefined, ts: sampleMs, bpm, min: bpm, max: bpm, beats: 1 });
+          if (rmssd > 0 && rmssd < 250) sleepSignals.push(sampleMs);
           if (rmssd > 0 && rmssd < 250 && sampleMs <= sleepWindowEndMs) {
             overnightVitals.push({ ts: sampleMs, bpm, hrv: rmssd });
           }
@@ -493,7 +507,7 @@ export function decodeDaySummary(
       const breath = payload[4] / 8;
       if (motionCount < 120 && sleepState >= 0 && sleepState < 3) {
         if (breath > 5 && breath < 40) breathSamples.push(breath);
-        if (avgHr > 25 && avgHr < 220) allHrBpms.push(Math.round(avgHr));
+        if (avgHr > 25 && avgHr < 220) { allHrBpms.push(Math.round(avgHr)); sleepSignals.push(eventMs); }
       }
       if (eventMs <= sleepWindowEndMs) {
         sleepPeriodRecords.push({
@@ -817,7 +831,7 @@ export function decodeDaySummary(
     const eve = rows
       .filter((r) => r.tag === '0x6a')
       .map((r) => (ringBootMs !== null && r.ring_ts > 0 ? ringBootMs + r.ring_ts * 100 : r.event_time_ms))
-      .filter((ms) => ms >= selectedMidnightMs + 20 * 3600000)
+      .filter((ms) => ms >= nextMidnightMs - 4 * 3600000)
       .sort((a, b) => a - b);
     return eve.length >= 20 ? eve[0] : null;
   })();
@@ -887,8 +901,8 @@ export function decodeDaySummary(
         avg: timeWeightedAvgHr ?? Math.round(cleanHrSeries.reduce((a, b) => a + b.bpm, 0) / cleanHrSeries.length),
         awakeAvg: awakeAvgHr,
         sleepAvg: sleepAvgHr,
-        min: Math.min(...cleanHrSeries.map((p) => p.bpm)),
-        max: Math.max(...cleanHrSeries.map((p) => p.bpm)),
+        min: cleanHrSeries.reduce((min, p) => Math.min(min, p.bpm), Infinity),
+        max: cleanHrSeries.reduce((max, p) => Math.max(max, p.bpm), -Infinity),
         beatCount: cleanHrSeries.reduce((s, p) => s + p.beats, 0),
         series: full ? cleanHrSeries : cleanHrSeries.slice(-160),
       }
@@ -920,14 +934,16 @@ export function decodeDaySummary(
   // Full-day BMR resting burn (Mifflin-St Jeor, default age 34) scaled to actual tracked span on partial days
   const bmrDailyKcal = 10 * profile.weightKg + 6.25 * profile.heightCm - 5 * 34 + 5;
   const nowMs = Date.now();
-  const isTodaySelected = nowMs >= selectedMidnightMs && nowMs < selectedMidnightMs + 86400000;
-  const dayEndMs = isTodaySelected ? nowMs : selectedMidnightMs + 86400000;
-  const firstEventMs = rows.length > 0
-    ? Math.min(...rows.map((r) => (ringBootMs !== null && r.ring_ts > 0 ? ringBootMs + r.ring_ts * 100 : r.event_time_ms)))
-    : selectedMidnightMs;
+  const isTodaySelected = nowMs >= selectedMidnightMs && nowMs < nextMidnightMs;
+  const dayEndMs = isTodaySelected ? nowMs : nextMidnightMs;
+  let firstEventMs = rows.length ? Infinity : selectedMidnightMs;
+  for (const r of rows) {
+    const eventMs = ringBootMs !== null && r.ring_ts > 0 ? ringBootMs + r.ring_ts * 100 : r.event_time_ms;
+    if (eventMs < firstEventMs) firstEventMs = eventMs;
+  }
   // If data for this day starts > 2 hours after midnight (e.g. first setup day Dec 13 at 2:30pm), don't credit pre-wear hours
   const effectiveStartMs = firstEventMs - selectedMidnightMs > 2 * 3600000 ? firstEventMs : selectedMidnightMs;
-  const elapsedHours = Math.max(0.25, Math.min(24, (dayEndMs - effectiveStartMs) / 3600000));
+  const elapsedHours = Math.max(0.25, Math.min((nextMidnightMs - selectedMidnightMs) / 3600000, (dayEndMs - effectiveStartMs) / 3600000));
   const restingKcal = Math.round((bmrDailyKcal / 24) * elapsedHours);
   const activeKcal = Math.round(activeKcalPerKg * profile.weightKg);
   const totalKcal = restingKcal + activeKcal;
@@ -1354,6 +1370,16 @@ export function decodeDaySummary(
         sleepImpact,
       },
     },
+    timeline: options?.timeline ? chartTimeline(cleanHrSeries, motionEvents, tempSeries,
+                                                options.timeline.start, options.timeline.end) : undefined,
+    // Preserve the dashboard caps. Health exports need the whole day and
+    // a stable device tick for each reading inside a packed packet.
+    daytime: daytimeWindows(selectedMidnightMs, isInAnySleep, hr5mBuckets, motionEvents,
+                            packedMotion, sleepSignals, [...confirmedActivities, ...detectedActivities], nextMidnightMs),
+    health: options?.health ? {
+      pulse: uniqueReadings(cleanHrSeries.map(p => ({tick: p.sampleTick ?? p.ringTs, ts: p.ts, value: p.bpm}))),
+      steps: uniqueReadings(motionEvents.filter(p => p.estSteps > 0).map(p => ({tick: p.ringTs, ts: p.ts, value: p.estSteps}))),
+    } : undefined,
     heartRate: cleanHeartRate,
     hrvRmssd: readinessHrv,
     spo2Avg,

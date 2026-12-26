@@ -59,7 +59,7 @@ async function pushRecentEventsToCloudflare() {
     if (!response.ok) throw new Error('Worker returned HTTP ' + response.status);
     return response.json();
   };
-  const remote = await request('/api/state?ringId=' + ringId);
+  const remote = await request('/api/state?view=cursor&ringId=' + encodeURIComponent(ringId));
   if (remote.ring.id !== ringId) throw new Error('Unexpected Worker ring ID');
   const cursor = remote.summary.maxRingTs;
   const events = state.events.filter(e => e.ringTs >= cursor && SENSOR_TAGS.has(e.tag))
@@ -74,10 +74,11 @@ async function pushRecentEventsToCloudflare() {
     rssi: r.rssi,
   };
   let inserted = 0;
-  // Bound the D1 statement count even for a multi-day catch-up. Replaying
-  // the cursor includes records sharing a tick. D1 ignores exact duplicates.
-  for (let i = 0; i < Math.max(events.length, 1); i += 40) {
-    const body = { ringId, status, events: events.slice(i, i+40), tzOffsetMin: new Date().getTimezoneOffset() };
+  // Match the iPhone's bounded upload size. Include the boundary tick
+  // because multiple distinct packets can have the same hardware time.
+  const pageSize = 320;
+  for (let i = 0; i < Math.max(events.length, 1); i += pageSize) {
+    const body = { ringId, status, events: events.slice(i, i+pageSize), tzOffsetMin: new Date().getTimezoneOffset() };
     const reply = await request('/api/ingest', { method: 'POST', body: JSON.stringify(body) });
     if (!reply.ok) throw new Error('Ingest failed');
     inserted += reply.inserted;

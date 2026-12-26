@@ -15,6 +15,10 @@ struct DeviceSettings: Codable {
     static var syncToken: String {
         read("cf_sync_token") ?? LocalConfig.syncToken
     }
+    static var ringTag: String {
+        UserDefaults.standard.string(forKey: "oura_ring_tag") ?? LocalConfig.lockedRingTag
+    }
+
     static var ringKey: String {
         read("oura_auth_key") ?? LocalConfig.ringAuthKeyHex
     }
@@ -56,16 +60,20 @@ struct DeviceSettings: Codable {
     }
 
     func save() -> Bool {
-        guard let url = URL(string: workerURL), url.scheme == "https", url.host != nil,
+        guard (try? WorkerRequest.make(workerURL, syncToken, path: "state")) != nil,
               !syncToken.isEmpty, ringTag.count == 2, ringTag.allSatisfy(\.isHexDigit),
               ringKey.isEmpty || (ringKey.count == 32 && ringKey.allSatisfy(\.isHexDigit)),
               Self.store(workerURL, "cf_worker_url"), Self.store(syncToken, "cf_sync_token"),
+              Self.store(ringTag.lowercased(), "widget_ring_tag"),
               Self.store(ringKey, "oura_auth_key") else { return false }
         UserDefaults.standard.set(ringTag.lowercased(), forKey: "oura_ring_tag")
         return true
     }
 
     static func importIfPresent() {
+        if read("widget_ring_tag") != ringTag.lowercased() {
+            _ = store(ringTag.lowercased(), "widget_ring_tag")
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("oura-setup.json")
         guard let data = try? Data(contentsOf: file) else { return }
         defer { try? FileManager.default.removeItem(at: file) }

@@ -1,6 +1,7 @@
-import { dateCounts, dayEvents, ensureEventIndex, totals } from './event-index';
+import { dayActivities, loadDecodedDay, type ParsedDay } from './day-cache';
+import { dateCounts, ensureEventIndex, totals } from './event-index';
 import { priorSleepNights } from './sleep-baseline';
-import { ACTIVITY_CATALOG, decodeDaySummary, getActivityMeta, type ActivityRow, type UserProfile } from './decoder';
+import { ACTIVITY_CATALOG, getActivityMeta, type UserProfile } from './decoder';
 import { timingSafeStringEqual } from './auth';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'] as const;
@@ -139,45 +140,27 @@ async function loadRingAndProfile(env: Env, ringId = env.RING_ID || '0x59') {
   };
 }
 
-function prevDateKey(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d - 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+type RingContext = Awaited<ReturnType<typeof loadRingAndProfile>>;
+
+async function readSummary(
+  env: Env, base: RingContext, date: string, tzOffsetMin: number, fullSeries = false, calibrationOnly = false
+) {
+  const ringId = base.ring.id;
+  const start = Date.parse(date + 'T00:00:00Z') + tzOffsetMin * 60000;
+  const [activities, prior] = await Promise.all([
+    dayActivities(env.DB, ringId, date),
+    priorSleepNights(env.DB, ringId, date, tzOffsetMin, calibrationOnly),
+  ]);
+  return loadDecodedDay(env.DB, {
+    ringId, selectedDate: date, start, end: start + 86400000, offset: tzOffsetMin,
+    profile: base.profile, ring5: base.ring.name === 'Oura Ring 5', ringBootMs: base.ringBootMs,
+    activities, priorSleepNights: prior,
+  }, base.dateCounts, fullSeries ? 'series' : 'dashboard');
 }
 
-async function loadDaySummary(env: Env, date: string, ringId = env.RING_ID || '0x59', tzOffsetMin = 480) {
-  const prevDay = prevDateKey(date);
-  const base = await loadRingAndProfile(env, ringId);
-  const [dayEventsRes, prevEveningRes, activitiesRes, priorSleepRes] = await Promise.all([
-    dayEvents(env.DB, ringId, date),
-    dayEvents(env.DB, ringId, prevDay, Date.parse(date + 'T00:00:00Z') + (tzOffsetMin - 360) * 60000),
-    env.DB.prepare(
-      'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
-    )
-      .bind(ringId, date)
-      .all<ActivityRow>()
-      .catch(() => ({ results: [] as ActivityRow[] })),
-    priorSleepNights(env.DB, ringId, date, tzOffsetMin),
-  ]);
-
-  const summary = decodeDaySummary(
-    dayEventsRes.results || [],
-    base.profile,
-    date,
-    base.availableDates,
-    base.maxRingTs,
-    base.allTimeEvents,
-    {
-      fullSeries: true,
-      ring5: base.ring.name === 'Oura Ring 5',
-      ringBootMs: base.ringBootMs,
-      prevEveningRows: prevEveningRes.results || [],
-      tzOffsetMin,
-      activities: activitiesRes.results || [],
-      priorSleepNights: priorSleepRes,
-    }
-  );
-
+async function loadDaySummary(env: Env, date: string, tzOffsetMin = 480, fullSeries = false) {
+  const base = await loadRingAndProfile(env);
+  const summary = await readSummary(env, base, date, tzOffsetMin, fullSeries);
   return { ...base, summary };
 }
 
@@ -246,7 +229,7 @@ function paginate<T>(items: T[], offset: number, limit: number) {
 
 function summarizeDayCompact(
   date: string,
-  s: ReturnType<typeof decodeDaySummary>,
+  s: ParsedDay,
   tzOffsetMin: number
 ) {
   return {
@@ -347,43 +330,24 @@ function summarizeDayCompact(
   };
 }
 
-async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, ringId = env.RING_ID || '0x59') {
+async function loadMultiDayTrends(env: Env, days: number, tzOffsetMin: number, current?: RingContext & {summary: ParsedDay}) {
   const clampedDays = Math.max(1, Math.min(30, Math.round(days || 7)));
-  const base = await loadRingAndProfile(env, ringId);
+  const base = current ?? await loadRingAndProfile(env);
   const today = offsetDateString(tzOffsetMin, 0);
   const candidateDates = Array.from(new Set([...base.availableDates, today])).sort().slice(-clampedDays);
 
-  const daySummaries = await Promise.all(
-    candidateDates.map(async (dayKey) => {
-      const prevDay = prevDateKey(dayKey);
-      const [res, prevEveningRes, activitiesRes] = await Promise.all([
-        dayEvents(env.DB, ringId, dayKey),
-        dayEvents(env.DB, ringId, prevDay, Date.parse(dayKey + 'T00:00:00Z') + (tzOffsetMin - 360) * 60000),
-        env.DB.prepare(
-          'SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC'
-        )
-          .bind(ringId, dayKey)
-          .all<ActivityRow>()
-          .catch(() => ({ results: [] as ActivityRow[] })),
-      ]);
-      const decoded = decodeDaySummary(
-        res.results || [],
-        base.profile,
-        dayKey,
-        base.availableDates,
-        base.maxRingTs,
-        base.allTimeEvents,
-        {
-          ring5: base.ring.name === 'Oura Ring 5',
-          ringBootMs: base.ringBootMs,
-          prevEveningRows: prevEveningRes.results || [],
-          tzOffsetMin,
-          activities: activitiesRes.results || [],
-        }
-      );
-      return summarizeDayCompact(dayKey, decoded, tzOffsetMin);
-    })
-  );
+  // Keep only a few decoded days in memory at once. Reuse the detailed
+  // day already fetched for the combined fitness and recovery tools.
+  const daySummaries: ReturnType<typeof summarizeDayCompact>[] = [];
+  for (let i = 0; i < candidateDates.length; i += 4) {
+    const group = await Promise.all(candidateDates.slice(i, i + 4).map(async date => {
+      const summary = current?.summary.selectedDate === date
+        ? current.summary
+        : await readSummary(env, base, date, tzOffsetMin, false, true);
+      return summarizeDayCompact(date, summary, tzOffsetMin);
+    }));
+    daySummaries.push(...group);
+  }
 
   const activeDays = daySummaries.filter((d) => d.totalEvents > 0);
   const completeDays = activeDays.filter((d) => !d.isPartialDay);
@@ -902,7 +866,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     }
 
     case 'get_daily_summary': {
-      const { profile, ring, summary } = await loadDaySummary(env, date);
+      const { profile, ring, summary } = await loadDaySummary(env, date, tzOffsetMin);
       return {
         profile,
         ring,
@@ -917,7 +881,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
       const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
 
-      const { ring, summary } = await loadDaySummary(env, date);
+      const { ring, summary } = await loadDaySummary(env, date, tzOffsetMin, true);
       const allSeries = summary.heartRate?.series || [];
       const availableTimeRange = allSeries.length > 0
         ? {
@@ -998,7 +962,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
       const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
 
-      const { profile, summary } = await loadDaySummary(env, date);
+      const { profile, summary } = await loadDaySummary(env, date, tzOffsetMin, true);
       const allMotion = summary.motionEvents;
       const availableTimeRange = allMotion.length > 0
         ? {
@@ -1095,7 +1059,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       const startMs = parseLocalTimeFilter(args.start_time, date, tzOffsetMin);
       const endMs = parseLocalTimeFilter(args.end_time, date, tzOffsetMin);
 
-      const { summary } = await loadDaySummary(env, date);
+      const { summary } = await loadDaySummary(env, date, tzOffsetMin, true);
       const allTemps = summary.tempSeries;
       const availableTimeRange = allTemps.length > 0
         ? {
@@ -1141,7 +1105,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
 
     case 'get_sleep_analysis': {
       const includeHypnogram = args.include_hypnogram !== false;
-      const { summary } = await loadDaySummary(env, date);
+      const { summary } = await loadDaySummary(env, date, tzOffsetMin);
       const sl = summary.sleep;
       if (!sl) {
         return {
@@ -1192,10 +1156,9 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
 
     case 'get_readiness_and_recovery': {
       const baselineDays = Math.max(3, Math.min(30, Number(args.baseline_days ?? 14)));
-      const [{ ring, summary }, trends] = await Promise.all([
-        loadDaySummary(env, date, undefined, tzOffsetMin),
-        loadMultiDayTrends(env, baselineDays + 1, tzOffsetMin),
-      ]);
+      const current = await loadDaySummary(env, date, tzOffsetMin);
+      const { ring, summary } = current;
+      const trends = await loadMultiDayTrends(env, baselineDays + 1, tzOffsetMin, current);
 
       // STRICT prior-days-only sleep-verified baseline (never includes the scored date, future dates, or awake-only days!)
       const priorDays = trends.daily.filter((d) => d.date < date && d.totalEvents > 0);
@@ -1292,7 +1255,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
 
     case 'get_daytime_stress_and_zones': {
       const bucketMinutes = Math.max(5, Math.min(60, Number(args.bucket_minutes ?? 15)));
-      const { summary } = await loadDaySummary(env, date, undefined, tzOffsetMin);
+      const { summary } = await loadDaySummary(env, date, tzOffsetMin, true);
       const allSeries = summary.heartRate?.series || [];
       const sleepStart = summary.sleep?.bedtimeMs ?? null;
       const sleepEnd = summary.sleep?.wakeTimeMs ?? null;
@@ -1497,7 +1460,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     case 'get_activities': {
       const specificDate = typeof args.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : null;
       if (specificDate) {
-        const { summary } = await loadDaySummary(env, specificDate, undefined, tzOffsetMin);
+        const { summary } = await loadDaySummary(env, specificDate, tzOffsetMin);
         const b = summary.dayStrain.breakdown;
         return {
           date: specificDate,
@@ -1597,7 +1560,7 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
       }
 
       // Reload decoded day so the agent immediately gets the updated workout & ambient strain
-      const { summary } = await loadDaySummary(env, date, undefined, tzOffsetMin);
+      const { summary } = await loadDaySummary(env, date, tzOffsetMin);
       const saved = summary.activities.find((a) => a.id === id) || null;
       return {
         ok: true,
@@ -1628,9 +1591,10 @@ async function executeTool(env: Env, name: string, args: Record<string, unknown>
     case 'get_fitness_context_brief': {
       const days = Number(args.days ?? 7);
       const today = offsetDateString(tzOffsetMin, 0);
-      const [{ profile, ring, summary }, trends, tagsRes] = await Promise.all([
-        loadDaySummary(env, today),
-        loadMultiDayTrends(env, days, tzOffsetMin),
+      const current = await loadDaySummary(env, today, tzOffsetMin, true);
+      const { profile, ring, summary } = current;
+      const [trends, tagsRes] = await Promise.all([
+        loadMultiDayTrends(env, days, tzOffsetMin, current),
         env.DB.prepare(
           'SELECT id, day_key, event_time_ms, label, category, notes, source FROM user_tags WHERE day_key >= ? ORDER BY event_time_ms DESC LIMIT 20'
         )

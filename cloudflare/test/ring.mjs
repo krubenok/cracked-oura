@@ -1,3 +1,5 @@
+import { testPacks } from './packs.mjs';
+import { testMobile } from './mobile.mjs';
 import { measureReads } from "./usage.mjs";
 import { signal } from './breath.mjs';
 import assert from 'node:assert/strict';
@@ -114,8 +116,21 @@ try {
     const {summary} = await request('/api/state?ringId=0xbb&tz=0&date=2026-03-' + date);
     assert.equal(summary.readiness.baselineDaysAvailable, count);
     assert.equal(summary.readiness.isCalibrating, count < 7);
+    const compact = await request('/api/state?view=phone&ringId=0xbb&tz=0&date=2026-03-' + date);
+    assert.deepEqual(compact.summary.readiness, summary.readiness);
   }
   console.log('Seven-night 0x5d calibration, invalid pairs and date boundaries passed');
+  const sparseNights = Array.from({length: 19}, (_, i) => at(0x5d, (i+1)*864000+48000,
+    i%2 === 0 ? [65,45,62,43,60,40,65,45,62,43,60,40] : [0,0]));
+  await request('/api/ingest', {ringId:'0x9a', events:sparseNights, tzOffsetMin:0, status:body.status});
+  const sparsePath = '/api/state?ringId=0x9a&tz=0&date=2026-03-28';
+  const calibrated = (await request(sparsePath)).summary.readiness;
+  const compactScore = (await request(sparsePath+'&view=phone')).summary.readiness;
+  assert.equal(calibrated.baselineDaysAvailable,10);
+  assert.equal(compactScore.baselineDaysAvailable,7);
+  assert.equal(compactScore.score,calibrated.score);
+  assert.equal(compactScore.isCalibrating,false);
+  console.log('Paged mobile calibration across gaps passed');
   const bed = Buffer.alloc(8);
   bed.writeUInt32LE(6900, 0);
   bed.writeUInt32LE(27300, 4);
@@ -145,6 +160,14 @@ try {
     await request('/api/ingest', {ringId:'0xbf', events:breathingNight.slice(i,i+40), tzOffsetMin:0, status:body.status});
   }
   const ibiNight = (await request('/api/state?ringId=0xbf&tz=0&date=2026-03-08')).summary;
+  assert.equal(ibiNight.health, undefined);
+  const health = (await request('/api/state?view=health&ringId=0xbf&tz=0&date=2026-03-08')).summary.health;
+  assert.equal(new Set(health.pulse.map(p => p.tick)).size, health.pulse.length);
+  assert.ok(health.pulse.length > 0);
+  for (const tick of [3010, 6010, 9010, 12010, 15010, 18010]) {
+    assert.ok(health.pulse.some(p => p.tick === tick && p.value >= 71 && p.value <= 72));
+  }
+  assert.deepEqual(health.steps, []);
   assert.equal(ibiNight.breathAvg, 15);
   assert.equal(ibiNight.breathSource, 'ibi-estimate');
   assert.ok(ibiNight.breathWindows >= 18); // includes the ten minutes before midnight
@@ -172,6 +195,10 @@ try {
     at(0x47, 438000 + 300*i, [30,0,0,0,158,20]));
   const statePath = '/api/state?ringId=0xbe&tz=0&date=2026-03-08';
   await request('/api/ingest', {ringId:'0xbe', events:workout, tzOffsetMin:0, status:body.status});
+  const healthWorkout = (await request(statePath + '&view=health')).summary;
+  assert.equal(healthWorkout.health.steps.length, workout.length);
+  assert.equal(healthWorkout.health.steps.reduce((sum, s) => sum + s.value, 0), healthWorkout.totalSteps);
+  assert.deepEqual(healthWorkout.health.steps.map(s => s.tick), workout.map(e => e.ringTs));
   const detected = (await request(statePath)).summary.detectedActivities;
   assert.equal(detected.length, 1);
   const {startMs, endMs} = detected[0];
@@ -186,6 +213,18 @@ try {
   assert.equal((await request(statePath)).summary.detectedActivities.length, 1);
   console.log('Synthetic workout detection, confirmation, editing and deletion passed');
   await measureReads(db, outputFiles[0].contents);
+  const page = {ringId: '0x77', events: Array.from({length: 320}, (_, i) =>
+    at(0x47, 430000 + 300*i, [30,0,0,0,158,20])), tzOffsetMin:0, status:body.status};
+  assert.equal((await request('/api/ingest', page)).inserted, 320);
+  assert.equal((await request('/api/ingest', page)).inserted, 0);
+  console.log('320-event page and exact replay passed');
+  await testMobile({mf,request,at,status:body.status,midnight});
+  const worker = (await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))).default;
+  await testPacks({db,request,at,status:body.status,midnight,worker});
+  if (process.argv.includes('--verify-ios')) {
+    const {verifySwift} = await import('./swift.mjs');
+    await verifySwift(request);
+  }
 } finally {
   await mf.dispose();
 }

@@ -1,7 +1,11 @@
-import { dateCounts, dayEvents, ensureEventIndex, totals } from './event-index';
+import { ingest, type IngestBody } from './ingest';
+import { bounds, dayActivities, loadDecodedDay, type DayInput } from './day-cache';
+import { journal, validDay } from './journal';
+import { mobileSummary, widgetMetrics } from './mobile';
+import { dateCounts, ensureEventIndex, totals } from './event-index';
 import { verifyAccess } from './access';
 import { priorSleepNights } from './sleep-baseline';
-import { decodeDaySummary, getActivityMeta, type ActivityRow, type UserProfile } from './decoder';
+import { getActivityMeta, type ActivityRow, type UserProfile } from './decoder';
 import { handleMcpRequest } from './mcp';
 import {
   checkApiReadAuth,
@@ -12,33 +16,6 @@ import {
   renderLoginPage,
   timingSafeStringEqual,
 } from './auth';
-
-interface IngestEvent {
-  tag: string;
-  ringTs: number;
-  eventTimeMs: number;
-  dayKey: string;
-  hex: string;
-}
-
-interface IngestBody {
-  ringId?: string;
-  tzOffsetMin?: number;
-  events?: IngestEvent[];
-  status?: {
-    name?: string;
-    firmware?: string;
-    api?: string;
-    bootloader?: string;
-    btStack?: string;
-    mac?: string;
-    batteryLevel?: number;
-    chargeState?: number;
-    onCharger?: boolean;
-    fullyCharged?: boolean;
-    rssi?: number;
-  };
-}
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -59,12 +36,6 @@ function utcOrOffsetDate(tzOffsetMin: number, epochMs = Date.now()): string {
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
-}
-
-function prevDateKey(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d - 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
 function normalizeProfile(row: { weight_lbs: number; height_feet: number; height_inches: number } | null): UserProfile {
@@ -172,29 +143,48 @@ export default {
         const tzOffset = Number(url.searchParams.get('tz') ?? 480); // default PST
         const today = utcOrOffsetDate(tzOffset);
         const selectedDate = url.searchParams.get('date') || today;
-        const prevDay = prevDateKey(selectedDate);
+        if (!Number.isInteger(tzOffset) || Math.abs(tzOffset) > 840 || !validDay(selectedDate)) {
+          return jsonResponse({ok: false, error: 'Invalid date or time zone'}, 400);
+        }
         const ringId = url.searchParams.get('ringId') || env.RING_ID || '0x59';
 
-        // Only automatic browser polls send this timestamp. A direct
-        // refresh always reads the latest profile, activities and tags.
+        const view = url.searchParams.get('view');
+        if (view === 'cursor') {
+          await ensureEventIndex(env.DB);
+          const cursor = await totals(env.DB,ringId);
+          return jsonResponse({ring:{id:ringId},summary:{maxRingTs:cursor.max_ts,allTimeEvents:cursor.total}});
+        }
+        const mobile = view === 'phone' || view === 'trends';
+        const widget = view === 'widget';
+        const skipHistory = widget || view === 'trends' || view === 'report';
+        const offset = Number(url.searchParams.get('startOffset') ?? tzOffset);
+        const length = Number(url.searchParams.get('dayMinutes') ?? 1440);
+        if (mobile && (!Number.isInteger(offset) || Math.abs(offset) > 840 ||
+            !Number.isInteger(length) || length < 1380 || length > 1500)) {
+          return jsonResponse({ok: false, error: 'Invalid day bounds'}, 400);
+        }
+        const dayOffset = mobile ? offset : tzOffset;
+        const start = Date.parse(selectedDate + 'T00:00:00Z') + dayOffset * 60000;
+        // Allow a 23/25-hour local day at a daylight saving transition.
+        const end = start + (mobile ? length : 1440) * 60000;
+        // Widgets and the browser may skip an unchanged poll. Direct app
+        // refreshes still pick up profile, journal and workout edits.
         const since = Number(url.searchParams.get('since'));
-        if (dashboard && since > 0 && selectedDate === today) {
+        if ((dashboard || (widget && url.searchParams.get('knownDay') === today)) && since > 0 && selectedDate === today) {
           const lastSync = await env.DB.prepare('SELECT last_sync_at FROM ring_status WHERE ring_id = ?')
             .bind(ringId).first<number>('last_sync_at');
           if (lastSync === since) return new Response(null, {status: 204, headers: {'Cache-Control': 'no-store'}});
         }
         await ensureEventIndex(env.DB);
-        const [profileRow, statusRow, datesRes, dayEventsRes, prevEveningRes, metaRes, tagsRes, activitiesRes, priorSleepRes] = await Promise.all([
+        const [profileRow, statusRow, datesRes, metaRes, tagsRes, activitiesRes, priorSleepRes] = await Promise.all([
           env.DB.prepare('SELECT weight_lbs, height_feet, height_inches FROM user_profile WHERE id = 1')
             .first<{ weight_lbs: number; height_feet: number; height_inches: number }>(),
           env.DB.prepare('SELECT * FROM ring_status WHERE ring_id = ?')
             .bind(ringId)
             .first<Record<string, unknown>>(),
-          dateCounts(env.DB, ringId),
-          dayEvents(env.DB, ringId, selectedDate),
-          dayEvents(env.DB, ringId, prevDay, Date.parse(selectedDate + 'T00:00:00Z') + (tzOffset - 360) * 60000),
-          totals(env.DB, ringId),
-          env.DB.prepare('SELECT id, day_key, event_time_ms, label, category, notes, source FROM user_tags WHERE day_key = ? ORDER BY event_time_ms ASC')
+          dateCounts(env.DB, ringId, skipHistory ? bounds(start,end) : undefined),
+          skipHistory ? null : totals(env.DB, ringId),
+          widget || view === 'report' ? {results: []} : env.DB.prepare('SELECT id, day_key, event_time_ms, label, category, notes, source FROM user_tags WHERE day_key = ? ORDER BY event_time_ms ASC')
             .bind(selectedDate)
             .all<{
               id: number;
@@ -205,11 +195,8 @@ export default {
               notes: string | null;
               source: string;
             }>(),
-          env.DB.prepare('SELECT id, ring_id, day_key, start_ms, end_ms, activity_type, title, intensity, status, notes, source, created_at, updated_at FROM activities WHERE ring_id = ? AND day_key = ? ORDER BY start_ms ASC')
-            .bind(ringId, selectedDate)
-            .all<ActivityRow>()
-            .catch(() => ({ results: [] as ActivityRow[] })),
-          priorSleepNights(env.DB, ringId, selectedDate, tzOffset),
+          dayActivities(env.DB, ringId, selectedDate),
+          priorSleepNights(env.DB, ringId, selectedDate, dayOffset, mobile || widget || view === 'report'),
         ]);
 
         const profile = normalizeProfile(profileRow);
@@ -217,22 +204,24 @@ export default {
         for (const r of datesRes.results || []) availableSet.add(r.day_key);
         const availableDates = Array.from(availableSet).sort();
 
-        const summary = decodeDaySummary(
-          dayEventsRes.results || [],
-          profile,
-          selectedDate,
-          availableDates,
-          metaRes?.max_ts || 0,
-          metaRes?.total || 0,
-          {
-            ring5: statusRow?.name === 'Oura Ring 5',
-            ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null,
-            prevEveningRows: prevEveningRes.results || [],
-            tzOffsetMin: tzOffset,
-            activities: activitiesRes.results || [],
-            priorSleepNights: priorSleepRes,
-          }
-        );
+        const input: DayInput = {
+          ringId, selectedDate, start, end, offset: dayOffset, profile,
+          ring5: statusRow?.name === 'Oura Ring 5',
+          ringBootMs: (statusRow?.ring_boot_ms as number | null) ?? null,
+          activities: activitiesRes,
+          priorSleepNights: priorSleepRes,
+        };
+        const summary = await loadDecodedDay(env.DB, input, datesRes.results, view === 'health' ? 'health' : 'dashboard');
+        summary.availableDates = skipHistory ? [today] : availableDates;
+        summary.allTimeEvents = metaRes?.total ?? 0;
+        summary.maxRingTs = metaRes?.max_ts ?? 0;
+        if (view !== 'health' && !(mobile && url.searchParams.get('health') === '1')) summary.health = undefined;
+        if (view !== 'phone') summary.timeline = undefined;
+
+        if (widget) {
+          return jsonResponse(widgetMetrics(summary, (statusRow?.last_sync_at as number | null) ?? null,
+            statusRow?.battery_level == null ? null : Number(statusRow.battery_level)));
+        }
 
         // Historical reports only need a few numbers. Keep full timelines,
         // device identifiers and journal entries out of these responses.
@@ -295,9 +284,20 @@ export default {
           now: Date.now(),
           profile,
           ring,
-          summary,
-          tags,
+          summary: mobile ? mobileSummary(summary, view === 'trends', start, end) : summary,
+          tags: view === 'trends' ? undefined : tags,
+          recentCounts: view === 'phone'
+            ? Object.fromEntries((datesRes.results || []).slice(-40).map(d => [d.day_key, d.event_count]))
+            : undefined,
+          tagLabels: view === 'trends' ? [...new Set(tags.map(t => t.label))] : undefined,
         });
+      }
+
+      if (url.pathname === '/api/tags' || url.pathname.startsWith('/api/tags/')) {
+        if (!env.SYNC_TOKEN || !checkBearerAuth(req, env)) {
+          return jsonResponse({ok: false, error: 'Unauthorized'}, 401);
+        }
+        return await journal(req, env.DB, url.pathname, jsonResponse);
       }
 
       // POST /api/ingest (Bearer protected)
@@ -306,108 +306,14 @@ export default {
           return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
         }
 
-        const body = (await req.json()) as IngestBody;
-        const ringId = body.ringId || env.RING_ID || '0x59';
-        const tzOffsetMin = typeof body.tzOffsetMin === 'number' ? body.tzOffsetMin : 480;
-        const now = Date.now();
-        let inserted = 0;
-
-        // Maintain exact hardware ring boot epoch (ms) so cross-midnight events get their true day_key
-        const existingStatus = await env.DB.prepare('SELECT ring_boot_ms, on_charger FROM ring_status WHERE ring_id = ?')
-          .bind(ringId)
-          .first<{ ring_boot_ms: number | null; on_charger: number }>();
-        let ringBootMs: number | null =
-          existingStatus?.ring_boot_ms != null && existingStatus.ring_boot_ms > 0
-            ? Number(existingStatus.ring_boot_ms)
-            : null;
-
-        if (Array.isArray(body.events) && body.events.length > 0) {
-          for (const e of body.events) {
-            if (e.ringTs > 0 && Number.isFinite(e.eventTimeMs) && e.eventTimeMs > 0) {
-              const candidate = e.eventTimeMs - e.ringTs * 100;
-              // Guard against clock jump if ring ever rebooted (candidate > ringBootMs + 60s -> keep min)
-              if (ringBootMs === null || candidate < ringBootMs) {
-                ringBootMs = candidate;
-              }
-            }
-          }
-
-          // D1 allows 100 parameters. Share one AUTOINCREMENT sequence
-          // update across up to 16 events, including on duplicate retries.
-          for (let i = 0; i < body.events.length; i += 80) {
-            const slice = body.events.slice(i, i + 80);
-            const batch = [];
-            for (let j = 0; j < slice.length; j += 16) {
-              const group = slice.slice(j, j + 16);
-              const values = group.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
-              const args = group.flatMap(e => {
-                const trueMs = ringBootMs !== null && e.ringTs > 0 ? ringBootMs + e.ringTs * 100 : e.eventTimeMs;
-                const trueDayKey = ringBootMs !== null && e.ringTs > 0
-                  ? utcOrOffsetDate(tzOffsetMin, trueMs)
-                  : e.dayKey;
-                return [ringId, e.tag, e.ringTs, trueMs, trueDayKey, e.hex.toLowerCase()];
-              });
-              batch.push(env.DB.prepare(
-                `INSERT OR IGNORE INTO ring_events (ring_id, tag, ring_ts, event_time_ms, day_key, hex) VALUES ${values}`
-              ).bind(...args));
-            }
-            const results = await env.DB.batch(batch);
-            for (const r of results) {
-              inserted += r.meta?.changes || 0;
-            }
-          }
+        const body = await req.json<IngestBody>().catch(() => null);
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            (body.events !== undefined && !Array.isArray(body.events)) ||
+            (body.ringId !== undefined && (typeof body.ringId !== 'string' || !body.ringId.length))) {
+          return jsonResponse({ok:false,error:'Invalid upload'},400);
         }
-
-        if (body.status || ringBootMs !== null) {
-          const s = body.status || {};
-          await env.DB.prepare(
-            `INSERT INTO ring_status (ring_id, name, firmware, api_version, bootloader, bt_stack, mac, battery_level, charge_state, on_charger, fully_charged, rssi, last_sync_at, updated_at, ring_boot_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(ring_id) DO UPDATE SET
-               name = COALESCE(excluded.name, ring_status.name),
-               firmware = COALESCE(excluded.firmware, ring_status.firmware),
-               api_version = COALESCE(excluded.api_version, ring_status.api_version),
-               bootloader = COALESCE(excluded.bootloader, ring_status.bootloader),
-               bt_stack = COALESCE(excluded.bt_stack, ring_status.bt_stack),
-               mac = COALESCE(excluded.mac, ring_status.mac),
-               battery_level = COALESCE(excluded.battery_level, ring_status.battery_level),
-               charge_state = COALESCE(excluded.charge_state, ring_status.charge_state),
-               on_charger = COALESCE(excluded.on_charger, ring_status.on_charger),
-               fully_charged = COALESCE(excluded.fully_charged, ring_status.fully_charged),
-               rssi = COALESCE(excluded.rssi, ring_status.rssi),
-               last_sync_at = excluded.last_sync_at,
-               updated_at = excluded.updated_at,
-               ring_boot_ms = COALESCE(excluded.ring_boot_ms, ring_status.ring_boot_ms)`
-          )
-            .bind(
-              ringId,
-              s.name ?? 'Oura Ring',
-              s.firmware ?? 'unknown',
-              s.api ?? 'unknown',
-              s.bootloader ?? 'unknown',
-              s.btStack ?? 'unknown',
-              s.mac ?? '00:00:00:00:00:00',
-              s.batteryLevel ?? null,
-              s.chargeState ?? null,
-              s.onCharger == null ? (existingStatus?.on_charger ?? 0) : Number(s.onCharger),
-              s.fullyCharged ? 1 : 0,
-              s.rssi ?? null,
-              now,
-              now,
-              ringBootMs
-            )
-            .run();
-        }
-
-        await ensureEventIndex(env.DB);
-        const meta = await totals(env.DB, ringId);
-
-        return jsonResponse({
-          ok: true,
-          inserted,
-          totalEvents: meta?.total || 0,
-          maxRingTs: meta?.max_ts || 0,
-        });
+        const result = await ingest(env.DB, body, env.RING_ID || '0x59');
+        return jsonResponse(result, result.ok ? 200 : 400);
       }
 
       // GET /api/activities?date=YYYY-MM-DD (list stored activities)

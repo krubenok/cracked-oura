@@ -1,6 +1,6 @@
-import type { RawEventRow } from './decoder';
+import { head, totalsFromHead } from './event-packs';
 
-// ring_events is the append-only source of truth. These derived tables are
+// ring_events is the pre-upgrade append-only log. These derived tables are
 // private to D1. They can all be dropped together and rebuilt from the log.
 // Keep a per-ring high water mark so late arrivals and duplicate BLE pages
 // never depend on the ring clock or the client's chosen calendar day.
@@ -63,27 +63,17 @@ export async function ensureEventIndex(db: D1Database) {
   if (dirty) await db.batch(update.map(sql => db.prepare(sql)));
 }
 
-export function totals(db: D1Database, ringId: string) {
-  return db.prepare('SELECT total, max_ts FROM event_totals WHERE ring_id = ?')
-    .bind(ringId).first<{total: number; max_ts: number}>();
+export async function totals(db: D1Database, ringId: string) {
+  return totalsFromHead(await head(db,ringId));
 }
 
-export function dateCounts(db: D1Database, ringId: string) {
-  return db.prepare('SELECT day_key, event_count FROM event_days WHERE ring_id = ? ORDER BY day_key')
-    .bind(ringId).all<{day_key: string; event_count: number}>();
-}
-
-export async function dayEvents(db: D1Database, ringId: string, date: string, eveningFrom?: number) {
-  const { results } = await db.prepare(
-    'SELECT events FROM event_pages WHERE ring_id = ? AND day_key = ? AND last_ms >= ? ORDER BY page'
-  ).bind(ringId, date, eveningFrom ?? 0).all<{events: string}>();
-  const rows: RawEventRow[] = [];
-  for (const page of results) {
-    for (const [tag, ring_ts, event_time_ms, hex] of JSON.parse(page.events)) {
-      if (eveningFrom !== undefined && (event_time_ms < eveningFrom || !['0x6a','0x5d','0x60'].includes(tag))) continue;
-      rows.push({ tag, ring_ts, event_time_ms, hex, day_key: date });
-    }
-  }
-  rows.sort((a,b) => a.ring_ts - b.ring_ts);
-  return { results: rows };
+export function dateCounts(db: D1Database, ringId: string, range?: readonly [string,string]) {
+  // A widget, trend or report only needs the days used in the cache key.
+  const where = ' WHERE ring_id=?' + (range ? ' AND day_key BETWEEN ? AND ?' : '');
+  const args = [ringId,...(range ?? [])];
+  return db.prepare(
+    'SELECT day_key,SUM(event_count) AS event_count FROM (' +
+    'SELECT day_key,event_count FROM event_days' + where + ' UNION ALL ' +
+    'SELECT day_key,event_count FROM ring_pack_days' + where + ') GROUP BY day_key ORDER BY day_key'
+  ).bind(...args,...args).all<{day_key: string; event_count: number}>();
 }

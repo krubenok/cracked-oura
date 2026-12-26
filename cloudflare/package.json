@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/access.mjs && node test/ring.mjs",
+    "test": "node test/access.mjs && node test/daytime.mjs && node test/ring.mjs",
+    "test:budget": "node test/ring.mjs --budget",
+    "test:ios": "node test/ring.mjs --verify-ios",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "types": "wrangler types",
-    "db:migrate:local": "wrangler d1 migrations apply cracked-oura-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply cracked-oura-db --remote"
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

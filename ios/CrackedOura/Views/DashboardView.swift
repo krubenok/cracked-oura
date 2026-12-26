@@ -4,8 +4,10 @@ import SwiftUI
 struct DashboardView: View {
     @Bindable var store: StoreOf<AppFeature>
 
+    @AppStorage("healthWorkouts") private var healthWorkouts = false
     @State private var layout: DashboardLayoutConfig = DashboardLayoutConfig.load()
     @State private var showCustomizeSheet: Bool = false
+    @State private var journalDraft: JournalDraft?
     @State private var bucketMinutes: Int = 10
 
     private let columns = [
@@ -23,14 +25,46 @@ struct DashboardView: View {
                 Theme.canvas.ignoresSafeArea()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: 18) {
+                    LazyVStack(spacing: 18) {
                         headerBar
                         dateNavigator
+                        NavigationLink {
+                            TrendsView(base: store.workerURL, token: store.syncToken,
+                                       ring: "0x" + store.lockedRingTag, available: store.summary.availableDates)
+                        } label: {
+                            Label("Trends & reports", systemImage: "chart.bar.xaxis")
+                            Spacer()
+                            Text("7 / 28 / 30 days").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
                         if let err = store.errorMessage {
                             errorBanner(err)
                         }
-                        ForEach(layout.visibleSections) { section in
-                            sectionView(for: section)
+                        if store.ring != nil, store.summary.selectedDate == store.selectedDateKey {
+                            if let saved = store.cachedAt {
+                                HStack {
+                                    Label("Saved \(saved.formatted(date: .abbreviated, time: .shortened))", systemImage: "internaldrive")
+                                    Spacer()
+                                    if store.isLoadingCloud { ProgressView().controlSize(.small) }
+                                }
+                                .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            ForEach(layout.visibleSections) { section in
+                                sectionView(for: section)
+                            }
+                        } else if store.isLoadingCloud {
+                            ProgressView("Loading day…").padding(.top, 48)
+                        } else {
+                            ContentUnavailableView {
+                                Label("Day unavailable", systemImage: "wifi.slash")
+                            } description: {
+                                Text("There’s no saved dashboard for this date.")
+                            } actions: {
+                                Button("Retry") { store.send(.fetchCloudState(store.selectedDateKey)) }
+                            }
                         }
                     }
                     .padding(.horizontal, 18)
@@ -38,7 +72,7 @@ struct DashboardView: View {
                     .padding(.bottom, 40)
                 }
                 .refreshable {
-                    store.send(.pullToRefresh)
+                    await store.send(.pullToRefresh).finish()
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -82,6 +116,11 @@ struct DashboardView: View {
                 .presentationDetents([.medium, .large])
                 .presentationCornerRadius(24)
         }
+        .sheet(item: $journalDraft) { draft in
+            JournalEditor(base: store.workerURL, token: store.syncToken, draft: draft) {
+                store.send(.fetchCloudState(draft.day))
+            }
+        }
         .sheet(item: $store.activityDraft) { draft in
             ActivityTagSheetView(
                 draft: draft,
@@ -106,8 +145,15 @@ struct DashboardView: View {
         switch section {
         case .heroRings:
             strainReadinessHero
+        case .goal:
+            ActivityGoalCard(summary: store.summary, today: store.isViewingToday,
+                             key: ExportScope(store.workerURL, store.syncToken, "0x" + store.lockedRingTag).key)
         case .activities:
             activitiesCard
+            if healthWorkouts {
+                HealthWorkouts(date: store.selectedDate, summary: store.summary)
+                    .id(store.selectedDateKey)
+            }
         case .kpiGrid:
             if !layout.visibleKPIs.isEmpty {
                 kpiGrid
@@ -144,9 +190,7 @@ struct DashboardView: View {
                 .disabled(store.isSyncing)
             }
         case .journal:
-            if !store.tags.isEmpty {
-                journalCard
-            }
+            journalCard
         }
     }
 
@@ -677,7 +721,7 @@ struct DashboardView: View {
                 chipBg: Theme.surfaceSubtle,
                 value: store.summary.latestTemp.map { String(format: "%.1f", $0.maxF) } ?? "—",
                 unit: "°F",
-                sub: "\(store.summary.tempSeries.count) readings"
+                sub: "\(store.summary.timeline?.temperature.reduce(0) { $0 + $1.count } ?? store.summary.tempSeries.count) readings"
             )
         }
     }
@@ -785,11 +829,17 @@ struct DashboardView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                Text("\(store.tags.count) \(store.tags.count == 1 ? "entry" : "entries")")
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(Theme.textMuted)
+                Button {
+                    journalDraft = JournalDraft(day: store.selectedDateKey, existing: nil)
+                } label: {
+                    Label("Add tag", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                }
             }
-
+            if store.tags.isEmpty {
+                Text("Log a late meal, a ski day or a change in routine. See how sleep compares in Trends.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             VStack(spacing: 0) {
                 ForEach(Array(store.tags.enumerated()), id: \.element.id) { idx, tag in
                     if idx > 0 {
@@ -798,40 +848,47 @@ struct DashboardView: View {
                             .padding(.vertical, 10)
                     }
 
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(tag.date.formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Theme.textMuted)
-                            .frame(width: 56, alignment: .leading)
-                            .padding(.top, 2)
+                    Button {
+                        journalDraft = JournalDraft(day: store.selectedDateKey, existing: tag)
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Text(tag.date.formatted(date: .omitted, time: .shortened))
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Theme.textMuted)
+                                .frame(width: 56, alignment: .leading)
+                                .padding(.top, 2)
 
-                        Circle()
-                            .fill(tagAccentColor(for: tag.category))
-                            .frame(width: 8, height: 8)
-                            .padding(.top, 5)
+                            Circle()
+                                .fill(tagAccentColor(for: tag.category))
+                                .frame(width: 8, height: 8)
+                                .padding(.top, 5)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .center, spacing: 6) {
-                                Text(tag.label)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(Theme.textPrimary)
-                                Spacer(minLength: 4)
-                                Text(tag.category)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(tagAccentColor(for: tag.category))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(tagAccentSoftColor(for: tag.category)))
-                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .center, spacing: 6) {
+                                    Text(tag.label)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Spacer(minLength: 4)
+                                    Text(tag.category)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(tagAccentColor(for: tag.category))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(tagAccentSoftColor(for: tag.category)))
+                                }
 
-                            if let notes = tag.notes, !notes.isEmpty {
-                                Text(notes)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Theme.textMuted)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                if let notes = tag.notes, !notes.isEmpty {
+                                    Text(notes)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Edit journal tag")
                 }
             }
         }
@@ -870,6 +927,8 @@ struct DashboardView: View {
     }
 
     private var statusSubtitle: String {
+        if store.backgroundSyncing { return "Finishing background sync…" }
+        if store.uploading { return "Uploading ring data…" }
         switch store.bleStatus {
         case .scanning, .connecting, .authenticating:
             return "Connecting…"

@@ -8,6 +8,7 @@ struct CrackedOuraApp: App {
 
     static let store: StoreOf<AppFeature> = {
         DeviceSettings.importIfPresent()
+        UserDefaults.standard.register(defaults: ["ringReconnect": true])
         return Store(initialState: AppFeature.State()) { AppFeature() }
     }()
 
@@ -17,21 +18,30 @@ struct CrackedOuraApp: App {
     var body: some Scene {
         WindowGroup {
             DashboardView(store: Self.store)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    guard UIApplication.shared.applicationState == .active else { return }
+                    if Self.store.isViewingToday { Self.store.send(.jumpToToday) }
+                    else { Self.store.send(.fetchCloudState(Self.store.selectedDateKey)) }
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 backgroundedAt = Date()
-                Self.scheduleBackgroundRefresh()
+                Task { await Self.scheduleBackgroundRefresh() }
             } else if phase == .active, let entered = backgroundedAt {
                 backgroundedAt = nil
                 // iOS can defer App Refresh for hours. Catch up when the user
                 // comes back, even if SwiftUI kept the dashboard mounted.
-                guard Date().timeIntervalSince(entered) >= 60 else { return }
-                if Self.store.isViewingToday && Self.store.todayKey != DateFormatter.dayKey.string(from: Date()) {
+                let rolled = Self.store.todayKey != DateFormatter.dayKey.string(from: Date())
+                let freshSync = rolled || Date().timeIntervalSince(entered) >= 60
+                let retry = UserDefaults.standard.bool(forKey: ExportScope.current.key + "retry")
+                guard freshSync || retry else { return }
+                if Self.store.isViewingToday && rolled {
                     Self.store.send(.jumpToToday)
+                } else {
+                    Self.store.send(.fetchCloudState(Self.store.selectedDateKey))
                 }
-                Self.store.send(.fetchCloudState(Self.store.selectedDateKey))
-                if !Self.store.isSyncing && !Self.refreshRunning {
+                if freshSync && !Self.store.isSyncing {
                     Self.store.send(.triggerBLESync)
                 }
             }
@@ -40,8 +50,6 @@ struct CrackedOuraApp: App {
             await Self.performBackgroundSync()
         }
     }
-
-    private static var refreshRunning = false
 
     private static func note(_ message: String, schedule: Bool = false) {
         let time = Date().formatted(date: .abbreviated, time: .shortened)
@@ -54,7 +62,10 @@ struct CrackedOuraApp: App {
         #endif
     }
 
-    private static func scheduleBackgroundRefresh() {
+    private static func scheduleBackgroundRefresh() async {
+        // Submitting again replaces the pending request, postponing it on every lock.
+        let pending = await BGTaskScheduler.shared.pendingTaskRequests()
+        guard !pending.contains(where: { $0.identifier == bgRefreshIdentifier }) else { return }
         let request = BGAppRefreshTaskRequest(identifier: bgRefreshIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
         do {
@@ -65,21 +76,29 @@ struct CrackedOuraApp: App {
         }
     }
 
+    static func ringReturned() async {
+        guard !store.isSyncing, !store.showPulse, !DeviceSettings.ringKey.isEmpty else { return }
+        SyncLog.record("Ring back in range")
+        if UIApplication.shared.applicationState == .active { store.send(.triggerBLESync) }
+        else { await performBackgroundSync() }
+    }
+
     private static func performBackgroundSync() async {
         // Schedule the next periodic wake before doing work
-        scheduleBackgroundRefresh()
-        guard !refreshRunning, !store.isSyncing else {
+        await scheduleBackgroundRefresh()
+        guard !store.showPulse, !store.isSyncing else {
             note("Another sync is running")
             return
         }
-        refreshRunning = true
-        defer { refreshRunning = false }
+        store.send(.backgroundSync(true))
+        defer { store.send(.backgroundSync(false)) }
         note("Started")
+        defer { SyncLog.record("Background · " + (UserDefaults.standard.string(forKey: "refreshOutcome") ?? "")) }
         let workerURL = DeviceSettings.workerURL
         let syncToken = DeviceSettings.syncToken
         let authKey = DeviceSettings.ringKey
         let ringTag = UserDefaults.standard.string(forKey: "oura_ring_tag") ?? LocalConfig.lockedRingTag
-        let lastRingTs = UserDefaults.standard.integer(forKey: "oura_last_ring_ts")
+        let lastRingTs = RingCursor.current
 
         guard !syncToken.isEmpty else {
             note("Worker token unavailable")
@@ -116,7 +135,7 @@ struct CrackedOuraApp: App {
             group.addTask {
                 do { try await Task.sleep(for: .seconds(22)) }
                 catch { return nil }
-                await ble.stop()
+                // Cancelling the stream ends only this session via onTermination.
                 return nil
             }
             let first = await group.next() ?? nil
@@ -124,13 +143,15 @@ struct CrackedOuraApp: App {
             return first
         }
 
+        if Task.isCancelled && syncedResult == nil {
+            note("Refresh interrupted by iOS")
+            return
+        }
         if let result = syncedResult {
             let payload = IngestRequest(ringId: "0x\(ringTag)", events: result.events, status: result.status)
             do {
                 let reply = try await api.ingest(workerURL, syncToken, payload)
-                if let ts = reply.maxRingTs, ts > UserDefaults.standard.integer(forKey: "oura_last_ring_ts") {
-                    UserDefaults.standard.set(ts, forKey: "oura_last_ring_ts")
-                }
+                if let ts = reply.maxRingTs { RingCursor.accept(ts) }
                 note(result.partial ? "Partial upload, resuming next time" : "Ring sync complete")
             } catch {
                 note(error.localizedDescription)
@@ -144,21 +165,15 @@ struct CrackedOuraApp: App {
         }
 
         // Refresh Home/Lock Screen widgets and active Live Activity from latest Cloudflare state
-        if let stateResp = try? await api.fetchState(workerURL, syncToken, nil) {
-            if stateResp.summary.maxRingTs > UserDefaults.standard.integer(forKey: "oura_last_ring_ts") {
-                UserDefaults.standard.set(stateResp.summary.maxRingTs, forKey: "oura_last_ring_ts")
+        do {
+            let stateResp = try await api.fetchState(workerURL, syncToken, nil)
+            if UIApplication.shared.applicationState == .active, store.isViewingToday,
+               store.selectedDateKey == stateResp.summary.selectedDate {
+                store.send(.cloudStateResponse(.success(stateResp)))
+                return
             }
-            let snapshot = WidgetMetricsSnapshot(
-                restingHeartRate: stateResp.summary.heartRate?.resting,
-                latestHeartRate: stateResp.summary.heartRate?.latest,
-                activeCalories: stateResp.summary.activeKcal,
-                totalCalories: stateResp.summary.totalKcal,
-                steps: stateResp.summary.totalSteps,
-                distanceMiles: stateResp.summary.estDistanceMiles,
-                batteryLevel: stateResp.ring.battery?.level,
-                hrvRmssd: stateResp.summary.hrvRmssd,
-                skinTempF: stateResp.summary.latestTemp?.maxF
-            )
+            RingCursor.accept(stateResp.summary.maxRingTs)
+            let snapshot = WidgetMetricsSnapshot.make(stateResp.summary, stateResp.ring)
             await la.syncWidgets(snapshot)
             if await la.isLiveActivityRunning() {
                 let laState = OuraLiveActivityAttributes.ContentState(
@@ -168,10 +183,31 @@ struct CrackedOuraApp: App {
                     steps: stateResp.summary.totalSteps,
                     batteryLevel: stateResp.ring.battery?.level,
                     isSyncing: false,
-                    lastSyncedAt: Date()
+                    lastSyncedAt: snapshot.syncDate ?? .distantPast
                 )
                 _ = await la.startOrUpdateLiveActivity(laState)
             }
+        } catch {
+            note(syncedResult == nil ? "Cloud refresh failed: \(error.localizedDescription)" :
+                 "Ring uploaded, dashboard refresh failed: \(error.localizedDescription)")
         }
+    }
+}
+
+// Import the former unscoped cursor exactly once, for the paired ring.
+enum RingCursor {
+    private static var key: String { "oura_last_ring_ts." + DeviceSettings.ringTag.lowercased() }
+
+    static var current: Int {
+        let defaults = UserDefaults.standard
+        if let legacy = defaults.object(forKey: "oura_last_ring_ts") as? Int {
+            if defaults.object(forKey: key) == nil { defaults.set(legacy, forKey: key) }
+            defaults.removeObject(forKey: "oura_last_ring_ts")
+        }
+        return defaults.integer(forKey: key)
+    }
+
+    static func accept(_ timestamp: Int) {
+        if timestamp > current { UserDefaults.standard.set(timestamp, forKey: key) }
     }
 }

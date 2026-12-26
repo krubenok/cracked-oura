@@ -5,11 +5,14 @@ import UIKit
 /// Slow-rotating 3D Brushed Titanium Oura Ring 4 rendered with SceneKit PBR materials.
 struct BrushedTitaniumRingView: UIViewRepresentable {
     var size: CGFloat = 58
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
         view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
+        view.antialiasingMode = .multisampling2X
+        view.preferredFramesPerSecond = 20
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.isUserInteractionEnabled = false
@@ -62,7 +65,14 @@ struct BrushedTitaniumRingView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: SCNView, context: Context) {}
+    func updateUIView(_ uiView: SCNView, context: Context) {
+        uiView.scene?.isPaused = reduceMotion || phase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+
+    static func dismantleUIView(_ uiView: SCNView, coordinator: ()) {
+        uiView.scene?.isPaused = true
+        uiView.scene = nil
+    }
 
     // MARK: - Procedural Beveled Oura Ring 4 Lathe Mesh
 

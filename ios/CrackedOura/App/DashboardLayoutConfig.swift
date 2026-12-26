@@ -3,6 +3,7 @@ import SwiftUI
 
 public enum DashboardSectionID: String, CaseIterable, Codable, Identifiable, Sendable {
     case heroRings
+    case goal
     case activities
     case kpiGrid
     case sleepAnalysis
@@ -15,6 +16,7 @@ public enum DashboardSectionID: String, CaseIterable, Codable, Identifiable, Sen
 
     public var title: String {
         switch self {
+        case .goal: return "Activity goal"
         case .heroRings: return "Day Strain & Readiness"
         case .activities: return "Workouts & Activities"
         case .kpiGrid: return "Daily Vitals Grid"
@@ -28,6 +30,7 @@ public enum DashboardSectionID: String, CaseIterable, Codable, Identifiable, Sen
 
     public var icon: String {
         switch self {
+        case .goal: return "target"
         case .heroRings: return "circle.circle"
         case .activities: return "figure.run"
         case .kpiGrid: return "square.grid.2x2"
@@ -71,6 +74,7 @@ public struct DashboardLayoutConfig: Codable, Equatable, Sendable {
     public static let `default` = DashboardLayoutConfig(
         sectionOrder: [
             .heroRings,
+            .goal,
             .activities,
             .kpiGrid,
             .sleepAnalysis,
@@ -111,6 +115,10 @@ public struct DashboardLayoutConfig: Codable, Equatable, Sendable {
         if !decoded.sectionOrder.contains(.activities) {
             let insertIdx = min(1, decoded.sectionOrder.count)
             decoded.sectionOrder.insert(.activities, at: insertIdx)
+        }
+        if !decoded.sectionOrder.contains(.goal) {
+            let afterHero = (decoded.sectionOrder.firstIndex(of: .heroRings) ?? -1) + 1
+            decoded.sectionOrder.insert(.goal, at: afterHero)
         }
         for s in DashboardSectionID.allCases where !decoded.sectionOrder.contains(s) {
             decoded.sectionOrder.append(s)

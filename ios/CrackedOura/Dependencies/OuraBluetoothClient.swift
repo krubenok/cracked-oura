@@ -76,6 +76,7 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
     private var targetTag: String = "59"
     private var batchStart = 0
     private var cursorRingTs: Int = 0
+    private var lastProgress = ContinuousClock.now
     private var collectedRawEvents: [(tag: String, ringTs: Int, hex: String)] = []
     private var batteryLevel: Int?
     private var chargeState: Int?
@@ -93,6 +94,8 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
     private var connectAttempt = 0
     private var connectTimeoutWork: DispatchWorkItem?
     private var sessionTimeout: DispatchWorkItem?
+    private var lookingForReturn = false
+    private var lastReturn = Date.distantPast
     private var activeSession: UUID?
     private var report: RingFeatureReport?
     private var inspectOnce = ProcessInfo.processInfo.arguments.contains("ReadRingFeatures")
@@ -113,6 +116,7 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
         return AsyncStream { continuation in
             self.queue.async { [weak self] in
                 guard let self else { return }
+                self.lookingForReturn = false
                 self.endSession()
                 self.activeSession = session
                 self.continuation = continuation
@@ -161,7 +165,7 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
             continuation.onTermination = { [weak self] _ in
                 self?.queue.async { [weak self] in
                     guard self?.activeSession == session else { return }
-                    self?.endSession()
+                    self?.waitForReturn()
                 }
             }
         }
@@ -186,6 +190,17 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
         notifyChar = nil
         continuation?.finish()
         continuation = nil
+    }
+
+    // Only listen after a failed connection. A service-filtered scan lets
+    // iOS deliver a discovery while suspended without polling or holding a link.
+    private func waitForReturn() {
+        endSession()
+        guard UserDefaults.standard.bool(forKey: "ringReconnect"),
+              UserDefaults.standard.string(forKey: peripheralKey) != nil,
+              Date().timeIntervalSince(lastReturn) > 60 else { return }
+        lookingForReturn = true
+        if central?.state == .poweredOn { central?.scanForPeripherals(withServices: [serviceUUID]) }
     }
 
     private func beginScan() {
@@ -222,7 +237,10 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
 
     private func emit(_ event: OuraBLEEvent) {
         continuation?.yield(event)
-        if case .statusChanged(.error) = event { endSession() }
+        if case .statusChanged(.error) = event {
+            if isActive && peripheral?.state != .connected { waitForReturn() }
+            else { endSession() }
+        }
     }
 
     // MARK: - CBCentralManagerDelegate
@@ -238,9 +256,10 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
+            if lookingForReturn { central.scanForPeripherals(withServices: [serviceUUID]); return }
             guard isActive, peripheral == nil else { return }
             beginScan()
-            if isBackground, let saved = UserDefaults.standard.string(forKey: peripheralKey),
+            if let saved = UserDefaults.standard.string(forKey: peripheralKey),
                let id = UUID(uuidString: saved),
                let known = central.retrievePeripherals(withIdentifiers: [id]).first {
                 connectTo(known, cached: true)
@@ -262,6 +281,15 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        if lookingForReturn {
+            guard peripheral.identifier.uuidString == UserDefaults.standard.string(forKey: peripheralKey) else { return }
+            central.stopScan()
+            lookingForReturn = false
+            guard UserDefaults.standard.bool(forKey: "ringReconnect") else { return }
+            lastReturn = Date()
+            Task { @MainActor in await CrackedOuraApp.ringReturned() }
+            return
+        }
         guard isActive, self.peripheral == nil || self.peripheral == peripheral else { return }
 
         guard let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
@@ -412,7 +440,11 @@ private final class OuraBLEController: NSObject, CBCentralManagerDelegate, CBPer
             let tagHex = String(format: "0x%02x", bytes[0])
             collectedRawEvents.append((tag: tagHex, ringTs: rts, hex: hex))
             if rts > cursorRingTs { cursorRingTs = rts }
-            emit(.statusChanged(.syncing(drainedCount: collectedRawEvents.count)))
+            let now = ContinuousClock.now
+            if collectedRawEvents.count == 1 || now - lastProgress >= .milliseconds(200) {
+                lastProgress = now
+                emit(.statusChanged(.syncing(drainedCount: collectedRawEvents.count)))
+            }
             return
         }
 

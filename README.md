@@ -24,7 +24,7 @@ The Ring 5 still advertises the Ring 4 service. The first connection was most re
 - **Live heart rate** comes from the standard Bluetooth Heart Rate Service. Check skin contact before accepting a measurement. The Mac received live BPM. The iOS app includes a two-minute check with the same contact rule.
 - **Battery and history** required device authentication. The Ring 5 returned a longer battery reply and recorded movement and temperature in packed samples. The decoder places earlier samples before each packet's timestamp.
 - **Sleep** crossed midnight. Five-minute heart rate and HRV measurements appeared before the ring supplied its final bedtime interval. A later sync can refine the estimate. A missing oxygen reading stays blank.
-- **Offline recovery** worked after D1 stopped accepting requests. The phone held unsent records and replayed them after the daily limit reset. [Read costs and recovery](RING5.md#database-usage-and-interrupted-uploads) explain the cache and how to verify it.
+- **Offline recovery** worked after D1 stopped accepting requests. The phone held unsent records and replayed them after the daily limit reset. See [D1 usage and recovery](RING5.md#database-usage-and-interrupted-uploads) for the storage format, measured row costs and retry tests.
 
 Steps, calories, sleep stages, breathing and readiness are estimates. This project does not reproduce Oura's proprietary scores or full membership feature set.
 
@@ -163,6 +163,19 @@ npm run deploy
 
 Use the Worker URL for the phone and `/mcp`. When Access is enabled, open the custom hostname in your browser. A signed-out browser should encounter Access there, and an anonymous request to the Worker’s `/api/state` should return HTTP 401.
 
+### Upgrade an existing Worker
+
+In `cloudflare/`, keep your current configuration and secrets. Apply [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/) before deploying the Worker. Migration `0005_ring_packs.sql` adds empty tables and lookup indexes for future uploads. Existing packets remain in `ring_events`. New packets go to `ring_packs`. All clients use the same state API. After the first new upload, keep a Worker that understands both tables running.
+
+```sh
+npm ci
+npm test
+npm run test:budget
+npx wrangler d1 migrations list DB --remote
+npm run db:migrate:remote
+npm run deploy -- --keep-vars
+```
+
 ### Build the iOS app
 
 Stop the Mac bridge first. Keep working Bluetooth pairings in place. We tested the project with Xcode 27.2 beta and [XcodeGen](https://github.com/yonaskolb/XcodeGen). The deployment target is iOS 17.
@@ -176,6 +189,39 @@ open CrackedOura.xcodeproj
 ```
 
 Set the URL, sync token and ring key placeholders in the ignored `LocalConfig.swift` to empty strings for runtime configuration. Choose your own `OURA_BUNDLE_ID` in `project.yml` and regenerate the project after changes. Select the same signing team for the app and widget. Open **Ring Settings**, enter the Worker URL, sync token and two-digit ring tag, then add your existing ring key for direct Bluetooth sync. Leave the key empty to view cloud data only. See [background refresh](RING5.md#background-refresh) for how iOS schedules updates.
+
+The app target requires a signing profile with HealthKit enabled. The widget does not use HealthKit.
+
+- **Ring Settings → Apple Health → Show workouts** requests read access to workouts only. The Activities section shows workouts starting on the selected day and flags time overlaps with confirmed or detected ring activity. These workouts stay separate from ring totals, are never uploaded to the Worker and are never written back to Health. Turning the toggle off hides them. Change permissions in Health.
+- **Activity goal** lets you choose a daily step or active energy target. Changes apply from today. Rest Mode pauses the goal until you resume it. It leaves ring recording, scores and Health syncing active. Your goal history stays on this phone. Trends excludes paused, unfinished and low-coverage days from the goal count.
+- **Journal & Tags** supports quick tags and custom entries. Tap a tag to change the time, category or note, or confirm deletion. Entries use the existing account-wide Worker journal, shared with the dashboard and MCP. Three days with a tag and three without, each followed by a measured night, unlock a sleep comparison. A comparison is descriptive and includes unlogged days in the group without the tag.
+- **Trends & reports** shows the last 7, 28 or 30 calendar days through today. The app caches up to 90 daily summaries per Worker, token and ring on this phone. Load missing or unfinished days on demand with one request per available day. Opening a date refreshes its cached summary. **Share summary** opens the system share sheet with averages, sample counts and the reporting period. Activity averages for sharing exclude partial days. No notes, tags, raw readings, credentials or identifiers are included.
+- **Personal recovery** in Trends & reports compares overnight HRV, lowest sleep pulse and sleep duration against the median of at least five previous readings in the selected period. Sleep consistency shows average absolute variation around usual bed and wake times, including across midnight. Plan tonight subtracts your sleep goal and median time to fall asleep from your usual or chosen wake time. Defaults are 8 hours and 7 AM until you adjust them or enough wake times arrive.
+- **Background sync** keeps the existing pending refresh when you lock the phone again. An active Bluetooth read and upload request extra time to finish. A saved dashboard lets the next launch start reading the ring while the Worker is still connecting. The app retains up to 30 dated dashboards per account and ring. The saved time appears when viewing a cached day. Raw Health export arrays are discarded before saving the dashboard. iOS decides when to wake or suspend the app.
+- **Charts and widgets** use the mobile Worker responses. Pulse, effort and temperature charts cover the recorded day at 5, 10 or 15 minute resolution. Gaps do not create synthetic readings. The widget uses today’s saved snapshot, then a compact request when needed. A changed calendar date forces a fresh response.
+
+### Write ring data to Apple Health
+
+Update the Worker and regenerate the Xcode project before installing. The app requests ring samples with `/api/state?view=phone&health=1` for today and `view=trends&health=1` for catch-up. Older clients can still use `view=health`. Apply the [Worker migrations](#upgrade-an-existing-worker) before upgrading. The Worker creates its private summary cache on demand. HealthKit data never goes to the Worker.
+
+1. In **Ring Settings → Write ring data to Apple Health**, turn on each desired type. These switches take effect immediately and start off disabled for each Worker, token and ring.
+2. Grant **both read and write** access. Use one exporter per type. HealthKit hides samples if read permission is denied, and another device can sync later. No app can guarantee zero cross-source overlaps in those cases.
+3. Refresh today or select a day on the dashboard and tap **Export [date] now** in settings. While active and unlocked the app also checks the seven previous available calendar days, once per day after a successful check. A change to the enabled types, step delay or relevant packet counts can trigger an earlier check. Leave the app open during the initial catch-up. Browsing older days does not automatically export them.
+4. **Wait before writing steps** defaults to two hours. Choose immediate or six hours if appropriate. Steps marked “waiting” are checked against Health again on a subsequent sync after the delay. Delayed sleep and step candidates keep a day eligible for retry.
+5. Open **Export history and overlap checks**. The app reads back sync identifiers, counts new, skipped and unverified records, and checks for repeated identifiers, overlapping intervals and conflicts with other visible sources. A conflict may mean a later source covered a time the ring had already filled. Review the source in Health. A skipped sleep session can reflect just one overlapping interval. No existing data is deleted.
+6. **Review step overlaps** checks the past seven days and today on demand. It shows the time, other sources and shared duration for each ring interval. Shared seconds are counted once even when multiple devices cover them. [Health prioritizes sources](https://support.apple.com/en-us/108779), so a time conflict alone cannot establish double counting. Check **Health → Steps → Data Sources & Access**. [HealthKit hides denied reads](https://developer.apple.com/documentation/healthkit/hkauthorizationstatus).
+
+Each export checks visible records before writing. It skips pulse readings within 150 seconds of existing samples, overlapping step intervals and an entire sleep session if any part overlaps. Stable HealthKit sync identifiers and version 1 protect retries. The app never deletes or revises earlier Health entries. Disabling a switch stops future exports.
+
+Heart rate uses at most one reading per five minutes. Steps come from individual motion estimates. Estimated sleep stages use five-minute epochs clipped to the sleep interval, with a two-hour wait after waking. Sleep times and stages can change with later ring uploads. HRV stays in the app because the ring reports RMSSD and HealthKit expects SDNN. Skin temperature, estimated energy and inferred breathing are also excluded.
+
+### Sync and daily estimates
+
+- **Background sync** shows queued records and recent sync attempts. Retry when ring returns uses a filtered Bluetooth scan after a failed connection, only for a previously paired identifier. iOS can delay discoveries. Optional local notifications cover six hours without sync, low battery and charging an hour before the configured sleep schedule.
+- **Trends & reports** compares steps with next-night HRV using consecutive dates. Five pairs with variation are required. Reports include partial days. Sleep balance sums observed sleep relative to your goal, and debt shows any net shortfall.
+- **Personal readiness** uses a transparent local estimate. Starting at 80, half the percentage change in overnight HRV contributes −20 to +10 points, a lower sleeping pulse adds two points per bpm within the same limits, and every six minutes above or below the sleep goal contributes one point within −30 to +5. The result is capped at 100. The dashboard keeps its original score.
+- **Daytime estimates** compare low-motion five-minute pulse windows against the median of prior daily quiet medians. The elevated threshold is 12 bpm above baseline. Recovery uses windows at or below baseline. Sleep-like signals in consecutive daytime windows lasting 20–120 minutes are flagged as possible naps. Rest, stress, sleep and missed wear are hard to distinguish. These are exploratory indicators and are never written to Health.
+- **Optional watchOS sources** live under `ios/watch.yml`. The standard iPhone project excludes these targets. They use WatchConnectivity for a read-only summary and include circular battery and rectangular daily complications. Watch signing and on-device testing are separate.
 
 ### Layered app icon
 
@@ -230,7 +276,12 @@ The Cloudflare Worker exposes a stateless **MCP Streamable HTTP** endpoint (`202
 │   ├── src/index.ts         # Cloudflare Worker HTTP API + static assets
 │   ├── src/decoder.ts       # Shared Ring 4 and Ring 5 decoder
 │   ├── src/ring5.ts         # Packed movement, temperature and beat intervals
-│   ├── src/event-index.ts   # Incremental D1 event cache
+│   ├── src/ingest.ts        # Bounded, replay-safe D1 uploads and ring status
+│   ├── src/event-packs.ts   # Lossless ring blocks and cross-format duplicate checks
+│   ├── src/event-index.ts   # Legacy log index and combined history queries
+│   ├── src/day-cache.ts     # Private daily result cache and local day bounds
+│   ├── src/mobile.ts        # Chart aggregation, Health projections and widgets
+│   ├── src/journal.ts       # Authenticated journal changes
 │   ├── src/access.ts        # Browser identity checks
 │   ├── src/mcp.ts           # Streamable HTTP MCP server for AI agents
 │   ├── migrations/          # D1 SQLite schema

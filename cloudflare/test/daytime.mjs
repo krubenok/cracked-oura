@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {daytimeWindows, uniqueReadings} from '../src/daytime.ts';
+const pulse = new Map([[120,[62,60,61]], [121,[92]]]);
+const signals = [150,151,152,153].map(k=>k*300000);
+const still = Array.from({length:20},(_,i)=>({ts:36000000+30000*i,level:0}));
+const data = daytimeWindows(0,()=>false,pulse,[{ts:36300000,estMet:3}],still,signals,[]);
+assert.deepEqual(data.naps,[{start:45000000,minutes:20}]);
+assert.deepEqual(data.quietPulse,[61]);
+assert.deepEqual(daytimeWindows(0,()=>true,pulse,[],still,signals,[]),{naps:[],quietPulse:[]});
+assert.deepEqual(daytimeWindows(0,()=>false,pulse,[],[],[],[]).quietPulse,[]);
+assert.equal(uniqueReadings([{tick:1},{tick:1},{tick:2}]).length,2);
+console.log('Quiet pulse, nap candidates, missing wear and repeated ticks passed');

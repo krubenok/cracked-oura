@@ -23,9 +23,13 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Connects directly to your Oura Ring over Bluetooth to sync heart rate, steps, calories, temperature, and sleep data.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Show workouts and check existing heart rate, sleep and step samples to avoid overlapping ring exports.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Save only the ring measurements and estimates you select to Apple Health.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>

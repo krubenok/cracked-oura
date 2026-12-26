@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import Foundation
+import UIKit
 
 public struct ActivityTagDraft: Equatable, Identifiable, Sendable {
     public let id: String = UUID().uuidString
@@ -48,6 +49,8 @@ public struct AppFeature {
         public var profile: UserProfile = .default
         public var bleStatus: OuraBLEStatus = .idle
         public var isLoadingCloud: Bool = false
+        public var cachedAt: Date?
+        var lastLoaded: Date?
         public var isLiveActivityActive: Bool = false
         public var showPulse = false
         public var showSettings: Bool = false
@@ -56,13 +59,20 @@ public struct AppFeature {
         public var isSavingActivity: Bool = false
         public var errorMessage: String?
         public var hasTriggeredInitialSync: Bool = false
-        public var lastSyncedRingTs: Int = UserDefaults.standard.integer(forKey: "oura_last_ring_ts")
+        public var lastSyncedRingTs: Int = RingCursor.current
 
         // Persisted configuration
         public var workerURL: String = DeviceSettings.workerURL
         public var syncToken: String = DeviceSettings.syncToken
         public var ringAuthKeyHex: String = DeviceSettings.ringKey
         public var lockedRingTag: String = UserDefaults.standard.string(forKey: "oura_ring_tag") ?? LocalConfig.lockedRingTag
+
+        // A scheduled upload may have advanced the persisted cursor while
+        // the dashboard was suspended or a previous request was in flight.
+        mutating func acknowledge(_ tick: Int) {
+            RingCursor.accept(tick)
+            lastSyncedRingTs = max(lastSyncedRingTs, RingCursor.current)
+        }
 
         public var selectedDateKey: String {
             DateFormatter.dayKey.string(from: selectedDate)
@@ -72,7 +82,10 @@ public struct AppFeature {
             selectedDateKey == todayKey
         }
 
+        public var backgroundSyncing = false
+        public var uploading = false
         public var isSyncing: Bool {
+            if backgroundSyncing || uploading { return true }
             switch bleStatus {
             case .scanning, .connecting, .authenticating, .syncing:
                 return true
@@ -88,7 +101,9 @@ public struct AppFeature {
         case binding(BindingAction<State>)
         case onAppear
         case pullToRefresh
+        case backgroundSync(Bool)
         case triggerBLESync
+        case queueDrained(Int?)
         case fetchCloudState(String?)
         case restoreSnapshot(OuraStateResponse)
         case cloudStateResponse(Result<OuraStateResponse, Error>)
@@ -110,12 +125,14 @@ public struct AppFeature {
         case dismissDetectedActivity(DetectedActivityCandidate)
         case deleteActivity(Int)
         case activityMutationResponse(Result<Bool, Error>)
-        case saveSettings
+        case saveSettings(String, String, String, String)
         case saveProfile(weightLbs: Double, heightFeet: Int, heightInches: Int)
         case dismissError
 
         public static func == (lhs: Action, rhs: Action) -> Bool {
             switch (lhs, rhs) {
+            case (.queueDrained(let a), .queueDrained(let b)): return a == b
+            case (.backgroundSync(let a), .backgroundSync(let b)): return a == b
             case (.binding(let a), .binding(let b)): return a == b
             case let (.restoreSnapshot(a), .restoreSnapshot(b)): return a == b
             case (.onAppear, .onAppear),
@@ -127,7 +144,6 @@ public struct AppFeature {
                  (.toggleLiveActivity, .toggleLiveActivity),
                  (.openLogActivity, .openLogActivity),
                  (.closeActivitySheet, .closeActivitySheet),
-                 (.saveSettings, .saveSettings),
                  (.dismissError, .dismissError):
                 return true
             case (.openConfirmDetected(let a), .openConfirmDetected(let b)): return a == b
@@ -142,6 +158,8 @@ public struct AppFeature {
             case (.liveActivityStateChecked(let a), .liveActivityStateChecked(let b)): return a == b
             case (.setSettingsPresented(let a), .setSettingsPresented(let b)): return a == b
             case (.setCalendarPresented(let a), .setCalendarPresented(let b)): return a == b
+            case (.saveSettings(let a, let b, let c, let d), .saveSettings(let e, let f, let g, let h)):
+                return (a,b,c,d) == (e,f,g,h)
             case (.saveProfile(let w1, let f1, let i1), .saveProfile(let w2, let f2, let i2)):
                 return w1 == w2 && f1 == f2 && i1 == i2
             case (.cloudStateResponse(.success(let a)), .cloudStateResponse(.success(let b))): return a == b
@@ -157,7 +175,7 @@ public struct AppFeature {
     @Dependency(\.haptics) var haptics
     @Dependency(\.liveActivity) var liveActivity
 
-    private enum CancelID { case bleSync }
+    private enum CancelID { case bleSync, cloud }
 
     public init() {}
 
@@ -170,22 +188,21 @@ public struct AppFeature {
                 return .none
 
             case let .restoreSnapshot(snapshot):
-                guard state.ring == nil, state.selectedDateKey == snapshot.summary.selectedDate else { return .none }
-                state.profile = snapshot.profile
-                state.ring = snapshot.ring
+                guard state.isLoadingCloud, state.selectedDateKey == snapshot.summary.selectedDate,
+                      snapshot.ring.id?.lowercased() == "0x" + state.lockedRingTag.lowercased() else { return .none }
+                state.cachedAt = Date(timeIntervalSince1970: snapshot.now / 1000)
+                if state.ring == nil {
+                    state.profile = snapshot.profile
+                    state.ring = snapshot.ring
+                }
                 state.summary = snapshot.summary
                 state.tags = snapshot.tags ?? []
-                return .none
+                // A scoped snapshot gives us a safe starting point even while
+                // the Worker request is waiting for connectivity.
+                return state.hasTriggeredInitialSync ? .none : .send(.triggerBLESync)
 
             case .onAppear:
-                let base = state.workerURL, token = state.syncToken, ring = "0x" + state.lockedRingTag
                 return .merge(
-                    .run { send in
-                        if let data = try? await SyncOutbox.shared.snapshot(base, token, ring),
-                           let saved = try? JSONDecoder().decode(OuraStateResponse.self, from: data) {
-                            await send(.restoreSnapshot(saved))
-                        }
-                    },
                     .send(.fetchCloudState(state.selectedDateKey)),
                     .run { send in
                         let running = await liveActivity.isLiveActivityRunning()
@@ -200,31 +217,60 @@ public struct AppFeature {
                     .send(.triggerBLESync)
                 )
 
+            case let .backgroundSync(running):
+                state.backgroundSyncing = running
+                if running { state.bleStatus = .idle }
+                return .none
+
             case .triggerBLESync:
                 guard !state.showPulse, !state.isSyncing else { return .none }
                 state.hasTriggeredInitialSync = true
                 guard !state.ringAuthKeyHex.isEmpty else { return .none }
                 let authKey = state.ringAuthKeyHex
                 let ringTag = state.lockedRingTag
-                let lastTs = max(state.lastSyncedRingTs, state.summary.maxRingTs)
+                state.bleStatus = .scanning
+                let lastTs = max(state.lastSyncedRingTs, state.summary.maxRingTs,
+                                 RingCursor.current)
+                let url = state.workerURL, token = state.syncToken
                 return .run { send in
+                    let window = await SyncWindow()
+                    var payload: IngestRequest?
                     for await event in ble.startSync(authKey, ringTag, lastTs) {
+                        if case let .syncCompleted(result) = event {
+                            payload = IngestRequest(ringId: "0x\(ringTag)", events: result.events, status: result.status)
+                        }
                         await send(.bleEvent(event))
                     }
+                    if let payload {
+                        await send(.ingestResponse(Result { try await api.ingest(url, token, payload) }))
+                    }
+                    await window.end()
                 }
                 .cancellable(id: CancelID.bleSync, cancelInFlight: true)
 
             case let .fetchCloudState(dateKey):
+                let key = dateKey ?? state.selectedDateKey
+                guard key == state.selectedDateKey else { return .none }
+                let needsCache = state.ring == nil || state.summary.selectedDate != key
+                if needsCache { state.cachedAt = nil; state.lastLoaded = nil }
                 state.isLoadingCloud = true
-                let url = state.workerURL
-                let token = state.syncToken
+                let url = state.workerURL, token = state.syncToken, ring = "0x" + state.lockedRingTag
                 return .run { send in
-                    await send(.cloudStateResponse(
-                        Result { try await api.fetchState(url, token, dateKey) }
-                    ))
+                    if needsCache, let saved = await SyncOutbox.shared.dashboard(url, token, ring, day: key),
+                       !Task.isCancelled {
+                        await send(.restoreSnapshot(saved))
+                    }
+                    let response = await Result { try await api.fetchState(url, token, key) }
+                    guard !Task.isCancelled else { return }
+                    await send(.cloudStateResponse(response))
                 }
+                .cancellable(id: CancelID.cloud, cancelInFlight: true)
 
             case let .cloudStateResponse(.success(resp)):
+                guard state.selectedDateKey == resp.summary.selectedDate,
+                      resp.ring.id?.lowercased() == "0x" + state.lockedRingTag.lowercased() else { return .none }
+                state.cachedAt = nil
+                state.lastLoaded = Date(timeIntervalSince1970: resp.now / 1000)
                 state.isLoadingCloud = false
                 state.todayKey = resp.today
                 state.profile = resp.profile
@@ -233,18 +279,16 @@ public struct AppFeature {
                 state.tags = resp.tags ?? []
                 state.errorMessage = nil
 
-                if resp.summary.maxRingTs > state.lastSyncedRingTs {
-                    state.lastSyncedRingTs = resp.summary.maxRingTs
-                    UserDefaults.standard.set(resp.summary.maxRingTs, forKey: "oura_last_ring_ts")
-                }
+                state.acknowledge(resp.summary.maxRingTs)
 
                 let shouldInitialSync = !state.hasTriggeredInitialSync
                 let snapshot = makeWidgetSnapshot(from: state)
-                let shouldUpdateLA = state.isLiveActivityActive && state.isViewingToday
+                let today = resp.today == resp.summary.selectedDate
+                let shouldUpdateLA = state.isLiveActivityActive && today
                 let laState = makeLiveActivityState(from: state)
                 return .merge(
                     .run { _ in
-                        await liveActivity.syncWidgets(snapshot)
+                        if today { await liveActivity.syncWidgets(snapshot) }
                         if shouldUpdateLA {
                             _ = await liveActivity.startOrUpdateLiveActivity(laState)
                         }
@@ -254,39 +298,39 @@ public struct AppFeature {
 
             case let .cloudStateResponse(.failure(error)):
                 state.isLoadingCloud = false
+                state.cachedAt = state.cachedAt ?? state.lastLoaded
                 state.errorMessage = "Cloud sync error: \(error.localizedDescription)"
                 return !state.hasTriggeredInitialSync ? .send(.triggerBLESync) : .none
 
             case let .bleEvent(.statusChanged(status)):
                 state.bleStatus = status
                 if case .error(let msg) = status {
+                    SyncLog.record("Bluetooth sync interrupted")
                     state.errorMessage = msg
                 }
                 return .none
 
-            case let .bleEvent(.syncCompleted(result)):
-                let url = state.workerURL
-                let token = state.syncToken
-                let ringId = "0x\(state.lockedRingTag)"
-                let payload = IngestRequest(ringId: ringId, events: result.events, status: result.status)
-                return .run { send in
-                    await send(.ingestResponse(
-                        Result { try await api.ingest(url, token, payload) }
-                    ))
-                }
+            case .bleEvent(.syncCompleted):
+                state.uploading = true
+                return .none
+
+            case let .queueDrained(tick):
+                if let tick { state.acknowledge(tick) }
+                guard !state.uploading else { return .none }
+                return refreshAfterUpload(state)
 
             case let .ingestResponse(.success(resp)):
-                if let maxTs = resp.maxRingTs, maxTs > state.lastSyncedRingTs {
-                    state.lastSyncedRingTs = maxTs
-                    UserDefaults.standard.set(maxTs, forKey: "oura_last_ring_ts")
-                }
-                let dateKey = state.selectedDateKey
+                state.uploading = false
+                SyncLog.record("Uploaded · \(resp.inserted ?? 0) new records")
+                if let maxTs = resp.maxRingTs { state.acknowledge(maxTs) }
                 return .merge(
                     .run { _ in await haptics.success() },
-                    .send(.fetchCloudState(dateKey))
+                    refreshAfterUpload(state)
                 )
 
             case let .ingestResponse(.failure(error)):
+                state.uploading = false
+                SyncLog.record("Upload pending")
                 state.errorMessage = "Upload failed: \(error.localizedDescription)"
                 return .run { _ in await haptics.error() }
 
@@ -322,6 +366,10 @@ public struct AppFeature {
                         .run { _ in await liveActivity.endLiveActivity() }
                     )
                 } else {
+                    guard state.isViewingToday, state.summary.selectedDate == state.todayKey, state.ring?.lastSyncAt != nil else {
+                        state.errorMessage = "Open today’s dashboard to pin a Live Activity."
+                        return .none
+                    }
                     let laState = makeLiveActivityState(from: state)
                     return .run { send in
                         await haptics.mediumTap()
@@ -458,11 +506,32 @@ public struct AppFeature {
                 state.errorMessage = "Could not save activity: \(error.localizedDescription)"
                 return .run { _ in await haptics.error() }
 
-            case .saveSettings:
-                guard DeviceSettings(workerURL: state.workerURL, syncToken: state.syncToken,
-                                     ringKey: state.ringAuthKeyHex, ringTag: state.lockedRingTag).save() else {
+            case let .saveSettings(url, token, key, tag):
+                let settings = DeviceSettings(workerURL: url.trimmingCharacters(in: .whitespacesAndNewlines),
+                                              syncToken: token.trimmingCharacters(in: .whitespacesAndNewlines),
+                                              ringKey: key, ringTag: tag.lowercased())
+                let changed = settings.workerURL != state.workerURL || settings.syncToken != state.syncToken ||
+                              settings.ringTag != state.lockedRingTag || settings.ringKey != state.ringAuthKeyHex
+                guard !changed || !state.isSyncing else {
+                    state.errorMessage = "Wait for the current ring sync to finish before switching settings."
+                    return .none
+                }
+                guard !changed || settings.save() else {
                     state.errorMessage = "Check the HTTPS URL, ring settings, and Keychain access."
                     return .none
+                }
+                if changed {
+                    state.workerURL = settings.workerURL
+                    state.syncToken = settings.syncToken
+                    state.ringAuthKeyHex = settings.ringKey
+                    state.lockedRingTag = settings.ringTag
+                    state.lastSyncedRingTs = RingCursor.current
+                    state.ring = nil
+                    state.summary = .empty
+                    state.tags = []
+                    state.profile = .default
+                    state.hasTriggeredInitialSync = false
+                    state.bleStatus = .idle
                 }
                 state.showSettings = false
                 return .merge(
@@ -496,19 +565,29 @@ public struct AppFeature {
         }
     }
 
+    private func refreshAfterUpload(_ state: State) -> Effect<Action> {
+        let selected = state.selectedDateKey
+        let visible = Effect<Action>.send(.fetchCloudState(selected))
+        guard selected != DateFormatter.dayKey.string(from: Date()) else { return visible }
+        // Syncing while looking at history must still update today's Health
+        // samples, widgets and live status without moving the selected day.
+        let url = state.workerURL, token = state.syncToken
+        return .merge(visible, .run { _ in
+            guard let current = try? await api.fetchState(url, token, nil),
+                  url == DeviceSettings.workerURL, token == DeviceSettings.syncToken else { return }
+            let metrics = WidgetMetricsSnapshot.make(current.summary, current.ring)
+            await liveActivity.syncWidgets(metrics)
+            if await liveActivity.isLiveActivityRunning(), let synced = metrics.syncDate {
+                _ = await liveActivity.startOrUpdateLiveActivity(.init(
+                    restingHeartRate: metrics.restingHeartRate, latestHeartRate: metrics.latestHeartRate,
+                    activeCalories: metrics.activeCalories, steps: metrics.steps, batteryLevel: metrics.batteryLevel,
+                    isSyncing: false, lastSyncedAt: synced))
+            }
+        })
+    }
+
     private func makeWidgetSnapshot(from state: State) -> WidgetMetricsSnapshot {
-        WidgetMetricsSnapshot(
-            restingHeartRate: state.summary.heartRate?.resting ?? state.summary.heartRate?.min,
-            latestHeartRate: state.summary.heartRate?.latest,
-            activeCalories: state.summary.activeKcal,
-            totalCalories: state.summary.totalKcal,
-            steps: state.summary.totalSteps,
-            distanceMiles: state.summary.estDistanceMiles,
-            batteryLevel: state.ring?.battery?.level,
-            hrvRmssd: state.summary.hrvRmssd,
-            skinTempF: state.summary.latestTemp?.maxF,
-            updatedAt: Date()
-        )
+        .make(state.summary, state.ring)
     }
 
     private func makeLiveActivityState(from state: State) -> OuraLiveActivityAttributes.ContentState {
@@ -519,7 +598,26 @@ public struct AppFeature {
             steps: state.summary.totalSteps,
             batteryLevel: state.ring?.battery?.level,
             isSyncing: state.isSyncing,
-            lastSyncedAt: Date()
+            lastSyncedAt: makeWidgetSnapshot(from: state).syncDate ?? .distantPast
         )
+    }
+}
+
+// Request time before the phone locks. Expiration relinquishes the assertion,
+// leaving the protected outbox and acknowledged cursor available for retry.
+@MainActor
+private final class SyncWindow {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask(withName: "Sync ring") { [weak self] in
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

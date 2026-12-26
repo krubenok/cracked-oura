@@ -13,62 +13,46 @@ struct OuraMetricsProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (OuraMetricsEntry) -> Void) {
-        if context.isPreview {
-            completion(OuraMetricsEntry(date: Date(), metrics: SharedMetricsStore.load()))
-            return
-        }
-        Task {
-            let live = await fetchLiveMetrics() ?? SharedMetricsStore.load()
-            completion(OuraMetricsEntry(date: Date(), metrics: live))
-        }
+        let snapshot = context.isPreview ? WidgetMetricsSnapshot.placeholder : SharedMetricsStore.load(.current)?.metrics
+        completion(OuraMetricsEntry(date: Date(), metrics: snapshot ?? .empty))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<OuraMetricsEntry>) -> Void) {
         Task {
-            let metrics = await fetchLiveMetrics() ?? SharedMetricsStore.load()
-            SharedMetricsStore.save(metrics)
+            let destination = WidgetDestination.current
+            let saved = SharedMetricsStore.load(destination)
+            let age = saved.map { Date().timeIntervalSince($0.fetchedAt) } ?? .infinity
+            if age >= 300 || age < 0,
+               let fresh = await fetchLiveMetrics(destination, known: age < 3600 ? saved?.metrics : nil) {
+                SharedMetricsStore.save(fresh, for: destination)
+            }
             let now = Date()
-            let entry = OuraMetricsEntry(date: now, metrics: metrics)
-            let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-            completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+            let metrics = SharedMetricsStore.load(.current)?.metrics ?? .empty
+            let current = OuraMetricsEntry(date: now, metrics: metrics)
+            let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(86400)
+            // An explicit midnight entry prevents yesterday’s totals from
+            // lingering if iOS delays a scheduled timeline refresh.
+            let rollover = OuraMetricsEntry(date: midnight, metrics: .empty)
+            completion(Timeline(entries: [current, rollover], policy: .after(min(midnight, now.addingTimeInterval(900)))))
         }
     }
 
-    private func fetchLiveMetrics() async -> WidgetMetricsSnapshot? {
-        let baseURL = DeviceSettings.workerURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !baseURL.isEmpty else { return nil }
-        let tzMinutes = -TimeZone.current.secondsFromGMT() / 60
-        guard let url = URL(string: "\(baseURL)/api/state?tz=\(tzMinutes)") else { return nil }
-
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 8
-        req.setValue("CrackedOura-Widget/1.0", forHTTPHeaderField: "User-Agent")
-        if !DeviceSettings.syncToken.isEmpty {
-            req.setValue("Bearer \(DeviceSettings.syncToken)", forHTTPHeaderField: "Authorization")
+    private func fetchLiveMetrics(_ destination: WidgetDestination, known: WidgetMetricsSnapshot?) async -> WidgetMetricsSnapshot? {
+        guard !destination.token.isEmpty else { return nil }
+        var query = [URLQueryItem(name: "view", value: "widget"),
+                     URLQueryItem(name: "ringId", value: destination.ring),
+                     URLQueryItem(name: "tz", value: String(-TimeZone.current.secondsFromGMT() / 60))]
+        if let known, let stamp = known.lastSyncAt {
+            query.append(URLQueryItem(name: "knownDay", value: known.day))
+            query.append(URLQueryItem(name: "since", value: String(stamp)))
         }
-
         do {
+            var req = try WorkerRequest.make(destination.base, destination.token, path: "state", query: query)
+            req.timeoutInterval = 8
             let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return nil
-            }
-            let decoded = try JSONDecoder().decode(OuraStateResponse.self, from: data)
-            let s = decoded.summary
-            return WidgetMetricsSnapshot(
-                restingHeartRate: s.heartRate?.resting ?? s.heartRate?.min,
-                latestHeartRate: s.heartRate?.latest,
-                activeCalories: s.activeKcal,
-                totalCalories: s.totalKcal,
-                steps: s.totalSteps,
-                distanceMiles: s.estDistanceMiles,
-                batteryLevel: decoded.ring.battery?.level,
-                hrvRmssd: s.hrvRmssd,
-                skinTempF: s.latestTemp?.maxF,
-                updatedAt: Date()
-            )
-        } catch {
-            return nil
-        }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return try JSONDecoder().decode(WidgetMetricsSnapshot.self, from: data)
+        } catch { return nil }
     }
 }
 
@@ -77,7 +61,7 @@ struct OuraMetricsWidget: Widget {
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: OuraMetricsProvider()) { entry in
-            OuraMetricsWidgetView(entry: entry)
+            OuraMetricsWidgetView(entry: entry).privacySensitive()
         }
         .configurationDisplayName("Oura Daily Vitals")
         .description("Resting heart rate, active calories burned, and daily steps from your Oura Ring.")
@@ -146,6 +130,22 @@ struct OuraMetricsWidgetView: View {
     }
 
     var body: some View {
+        if entry.metrics.hasData {
+            content
+        } else {
+            Group {
+                if family == .accessoryCircular {
+                    Image(systemName: "arrow.triangle.2.circlepath").accessibilityLabel("Sync ring")
+                } else {
+                    Label("Sync ring", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.medium))
+                }
+            }
+            .containerBackground(for: .widget) { widgetBg }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch family {
         case .systemSmall:
             smallView
@@ -229,7 +229,7 @@ struct OuraMetricsWidgetView: View {
     private var mediumView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("OURA RING 4")
+                Text("OURA RING")
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.8)
                     .foregroundStyle(textMuted)
@@ -273,13 +273,13 @@ struct OuraMetricsWidgetView: View {
     // MARK: - Home Screen Large
 
     private var largeView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Oura Ring")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(textPrimary)
-                    Text("Updated \(entry.metrics.updatedAt.formatted(date: .omitted, time: .shortened))")
+                    Text(entry.metrics.syncDate.map { "Synced " + $0.formatted(date: .omitted, time: .shortened) } ?? "Last sync unknown")
                         .font(.system(size: 11.5))
                         .foregroundStyle(textMuted)
                 }
@@ -308,17 +308,19 @@ struct OuraMetricsWidgetView: View {
 
             Spacer(minLength: 0)
 
-            HStack {
-                Text("Total Burn: \(entry.metrics.totalCalories) kcal")
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(textMuted)
-                Spacer()
-                if let t = entry.metrics.skinTempF {
-                    Text(String(format: "Skin %.1f°F", t))
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(textMuted)
+            VStack(spacing: 5) {
+                HStack {
+                    Label("Sleep \(entry.metrics.sleepScore.map(String.init) ?? "—")", systemImage: "moon.fill")
+                    Spacer()
+                    Label("Readiness \(entry.metrics.readinessScore.map(String.init) ?? "—")", systemImage: "sunrise.fill")
                 }
+                HStack {
+                    Text("\(entry.metrics.totalCalories) total kcal")
+                    Spacer()
+                    if let t = entry.metrics.skinTempF { Text(String(format: "Skin %.1f°F", t)) }
+                }.foregroundStyle(textMuted)
             }
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
         }
         .padding(4)
     }

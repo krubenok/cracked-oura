@@ -20,8 +20,10 @@ public struct OuraStateResponse: Codable, Equatable, Sendable {
     public let now: Double
     public let profile: UserProfile
     public let ring: RingInfo
-    public let summary: DaySummary
+    public internal(set) var summary: DaySummary
     public let tags: [UserTag]?
+    public internal(set) var tagLabels: [String]?
+    public internal(set) var recentCounts: [String: Int]?
 }
 
 public struct UserProfile: Codable, Equatable, Sendable {
@@ -262,7 +264,68 @@ public struct ReadinessSummary: Codable, Equatable, Sendable {
     }
 }
 
+public struct RingReadings: Codable, Equatable, Sendable {
+    public struct Reading: Codable, Equatable, Sendable {
+        let tick: Int
+        let ts: Double
+        let value: Int
+    }
+    let pulse, steps: [Reading]
+}
+
+public struct DaytimeSummary: Codable, Equatable, Sendable {
+    struct Nap: Codable, Equatable, Sendable {
+        let start: Double
+        let minutes: Int
+    }
+    let naps: [Nap]
+    let quietPulse: [Int]
+}
+
+// Times use the same epoch milliseconds as the raw Worker samples. Sum and
+// count are preserved so rebinning never averages averages or invents data.
+public struct ChartInterval: Codable, Equatable, Sendable {
+    let ts: Double
+    var sum: Double
+    var count: Int
+    var low, high: Double
+    var steps, vigorous: Int?
+    var gait: Bool?
+
+    static func combine(_ points: [Self], minutes: Int) -> [Self] {
+        let size = Double(max(1, minutes)) * 60000
+        var result: [Self] = []
+        for point in points where point.count > 0 {
+            let start = floor(point.ts / size) * size
+            if let last = result.last, last.ts == start {
+                let i = result.count - 1
+                result[i].sum += point.sum
+                result[i].count += point.count
+                result[i].low = min(last.low, point.low)
+                result[i].high = max(last.high, point.high)
+                if let steps = point.steps { result[i].steps = (last.steps ?? 0) + steps }
+                if let seconds = point.vigorous { result[i].vigorous = (last.vigorous ?? 0) + seconds }
+                if let gait = point.gait { result[i].gait = last.gait == true || gait }
+            } else {
+                result.append(Self(ts: start, sum: point.sum, count: point.count, low: point.low, high: point.high,
+                                   steps: point.steps, vigorous: point.vigorous, gait: point.gait))
+            }
+        }
+        return result
+    }
+}
+
+public struct DayTimeline: Codable, Equatable, Sendable {
+    let pulse, motion, temperature: [ChartInterval]
+}
+
 public struct DaySummary: Codable, Equatable, Sendable {
+    public internal(set) var timeline: DayTimeline?
+    public internal(set) var isPartialDay: Bool?
+    public internal(set) var motionCoveragePct: Int?
+    public internal(set) var daytime: DaytimeSummary?
+    public internal(set) var nightlyMedianTempF: Double?
+    public internal(set) var health: RingReadings?
     public let selectedDate: String
     public let availableDates: [String]
     public let totalEvents: Int
@@ -545,31 +608,24 @@ public struct WidgetMetricsSnapshot: Codable, Equatable, Sendable {
     public let batteryLevel: Int?
     public let hrvRmssd: Int?
     public let skinTempF: Double?
-    public let updatedAt: Date
+    public let day: String
+    public let lastSyncAt: Double?
+    public let sleepScore: Int?
+    public let readinessScore: Int?
+    public let hasData: Bool
 
-    public init(
-        restingHeartRate: Int?,
-        latestHeartRate: Int?,
-        activeCalories: Int,
-        totalCalories: Int,
-        steps: Int,
-        distanceMiles: Double,
-        batteryLevel: Int?,
-        hrvRmssd: Int?,
-        skinTempF: Double?,
-        updatedAt: Date = Date()
-    ) {
-        self.restingHeartRate = restingHeartRate
-        self.latestHeartRate = latestHeartRate
-        self.activeCalories = activeCalories
-        self.totalCalories = totalCalories
-        self.steps = steps
-        self.distanceMiles = distanceMiles
-        self.batteryLevel = batteryLevel
-        self.hrvRmssd = hrvRmssd
-        self.skinTempF = skinTempF
-        self.updatedAt = updatedAt
+    public var syncDate: Date? { lastSyncAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
+
+    public static func make(_ summary: DaySummary, _ ring: RingInfo?) -> Self {
+        Self(restingHeartRate: summary.heartRate?.resting ?? summary.heartRate?.min,
+             latestHeartRate: summary.heartRate?.latest, activeCalories: summary.activeKcal,
+             totalCalories: summary.totalKcal, steps: summary.totalSteps, distanceMiles: summary.estDistanceMiles,
+             batteryLevel: ring?.battery?.level, hrvRmssd: summary.hrvRmssd, skinTempF: summary.latestTemp?.maxF,
+             day: summary.selectedDate, lastSyncAt: ring?.lastSyncAt, sleepScore: summary.sleep?.score,
+             readinessScore: summary.readiness?.score, hasData: summary.totalEvents > 0 || summary.sleep != nil)
     }
+
+    public static let empty = make(.empty, nil)
 
     public static let placeholder = WidgetMetricsSnapshot(
         restingHeartRate: 58,
@@ -581,7 +637,9 @@ public struct WidgetMetricsSnapshot: Codable, Equatable, Sendable {
         batteryLevel: 93,
         hrvRmssd: 69,
         skinTempF: 91.4,
-        updatedAt: Date()
+        day: DateFormatter.dayKey.string(from: Date()),
+        lastSyncAt: Date().timeIntervalSince1970 * 1000,
+        sleepScore: 81, readinessScore: 74, hasData: true
     )
 }
 
@@ -592,6 +650,7 @@ public extension DateFormatter {
         let df = DateFormatter()
         df.calendar = Calendar(identifier: .gregorian)
         df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .autoupdatingCurrent
         df.dateFormat = "yyyy-MM-dd"
         return df
     }()

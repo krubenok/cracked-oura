@@ -14,14 +14,15 @@ public struct LiveActivityClient: Sendable {
 extension LiveActivityClient: DependencyKey {
     public static let liveValue = LiveActivityClient(
         syncWidgets: { snapshot in
-            SharedMetricsStore.save(snapshot)
-            WidgetCenter.shared.reloadAllTimelines()
+            if SharedMetricsStore.save(snapshot, for: .current) {
+                WidgetCenter.shared.reloadTimelines(ofKind: "OuraMetricsWidget")
+            }
         },
         startOrUpdateLiveActivity: { contentState in
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
-            let content = ActivityContent(state: contentState, staleDate: Date().addingTimeInterval(3600))
+            let content = ActivityContent(state: contentState, staleDate: contentState.lastSyncedAt.addingTimeInterval(3600))
             if let existing = Activity<OuraLiveActivityAttributes>.activities.first {
-                await existing.update(content)
+                if existing.content.state != contentState { await existing.update(content) }
                 return true
             } else {
                 do {

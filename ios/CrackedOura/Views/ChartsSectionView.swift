@@ -11,6 +11,7 @@ private struct HeartRateBucket: Identifiable, Equatable {
     let minBpm: Int
     let maxBpm: Int
     let beats: Int
+    let segment: Int
 
     var midDate: Date { startDate.addingTimeInterval(endDate.timeIntervalSince(startDate) / 2) }
 }
@@ -47,6 +48,7 @@ private struct TempBucket: Identifiable, Equatable {
     let minF: Double
     let maxF: Double
     let count: Int
+    let segment: Int
 
     var midDate: Date { startDate.addingTimeInterval(endDate.timeIntervalSince(startDate) / 2) }
 }
@@ -68,76 +70,57 @@ struct ChartsSectionView: View {
     private var bucketSec: TimeInterval { TimeInterval(bucketMinutes * 60) }
 
     private var hrBuckets: [HeartRateBucket] {
-        guard let series = summary.heartRate?.series, !series.isEmpty else { return [] }
-        let grouped = Dictionary(grouping: series) { pt -> TimeInterval in
-            floor(pt.date.timeIntervalSince1970 / bucketSec) * bucketSec
+        // The fallback keeps pre-upgrade offline snapshots readable.
+        let series = summary.timeline?.pulse ?? (summary.heartRate?.series ?? []).map { p in
+            ChartInterval(ts: p.ts, sum: Double(p.bpm * max(1, p.beats)), count: max(1, p.beats),
+                          low: Double(p.min), high: Double(p.max))
         }
-        return grouped.keys.sorted().compactMap { startTs in
-            guard let items = grouped[startTs], !items.isEmpty else { return nil }
-            let totalBeats = items.reduce(0) { $0 + max(1, $1.beats) }
-            let weighted = items.reduce(0) { $0 + $1.bpm * max(1, $1.beats) }
-            let avg = Int((Double(weighted) / Double(max(1, totalBeats))).rounded())
-            let minV = items.map(\.min).min() ?? avg
-            let maxV = items.map(\.max).max() ?? avg
-            return HeartRateBucket(
-                id: startTs,
-                startDate: Date(timeIntervalSince1970: startTs),
-                endDate: Date(timeIntervalSince1970: startTs + bucketSec),
-                avgBpm: avg,
-                minBpm: minV,
-                maxBpm: maxV,
-                beats: totalBeats
-            )
+        var segment = 0
+        var last: TimeInterval?
+        return ChartInterval.combine(series, minutes: bucketMinutes).map { block in
+            let start = block.ts / 1000
+            if let last, start - last > bucketSec { segment += 1 }
+            last = start
+            return HeartRateBucket(id: start, startDate: Date(timeIntervalSince1970: start),
+                                   endDate: Date(timeIntervalSince1970: start + bucketSec),
+                                   avgBpm: Int((block.sum / Double(block.count)).rounded()),
+                                   minBpm: Int(block.low), maxBpm: Int(block.high),
+                                   beats: block.count, segment: segment)
         }
     }
 
     private var motionBuckets: [MotionBucket] {
-        guard !summary.motionEvents.isEmpty else { return [] }
-        let grouped = Dictionary(grouping: summary.motionEvents) { m -> TimeInterval in
-            floor(m.date.timeIntervalSince1970 / bucketSec) * bucketSec
+        let series = summary.timeline?.motion ?? summary.motionEvents.map { p in
+            ChartInterval(ts: p.ts, sum: p.estMet, count: 1, low: p.estMet, high: p.estMet,
+                          steps: p.estSteps, vigorous: p.highIntensity, gait: p.rhythmicGait)
         }
         let inset = bucketSec * 0.12
-        return grouped.keys.sorted().compactMap { startTs in
-            guard let items = grouped[startTs], !items.isEmpty else { return nil }
-            let avgMet = items.reduce(0.0) { $0 + $1.estMet } / Double(items.count)
-            let peakMet = items.map(\.estMet).max() ?? avgMet
-            let steps = items.reduce(0) { $0 + $1.estSteps }
-            let highSec = items.reduce(0) { $0 + $1.highIntensity }
-            let hasGait = items.contains(where: \.rhythmicGait)
-            return MotionBucket(
-                id: startTs,
-                startDate: Date(timeIntervalSince1970: startTs),
-                endDate: Date(timeIntervalSince1970: startTs + bucketSec),
-                insetStart: Date(timeIntervalSince1970: startTs + inset),
-                insetEnd: Date(timeIntervalSince1970: startTs + bucketSec - inset),
-                avgMet: avgMet,
-                peakMet: peakMet,
-                estSteps: steps,
-                highIntensitySec: highSec,
-                hasGait: hasGait
-            )
+        return ChartInterval.combine(series, minutes: bucketMinutes).map { block in
+            let start = block.ts / 1000
+            return MotionBucket(id: start, startDate: Date(timeIntervalSince1970: start),
+                                endDate: Date(timeIntervalSince1970: start + bucketSec),
+                                insetStart: Date(timeIntervalSince1970: start + inset),
+                                insetEnd: Date(timeIntervalSince1970: start + bucketSec - inset),
+                                avgMet: block.sum / Double(block.count), peakMet: block.high,
+                                estSteps: block.steps ?? 0, highIntensitySec: block.vigorous ?? 0,
+                                hasGait: block.gait ?? false)
         }
     }
 
     private var tempBuckets: [TempBucket] {
-        guard !summary.tempSeries.isEmpty else { return [] }
-        let grouped = Dictionary(grouping: summary.tempSeries) { pt -> TimeInterval in
-            floor(pt.date.timeIntervalSince1970 / bucketSec) * bucketSec
+        let series = summary.timeline?.temperature ?? summary.tempSeries.map { p in
+            ChartInterval(ts: p.ts, sum: p.maxF, count: 1, low: p.maxF, high: p.maxF)
         }
-        return grouped.keys.sorted().compactMap { startTs in
-            guard let items = grouped[startTs], !items.isEmpty else { return nil }
-            let avgF = items.reduce(0.0) { $0 + $1.maxF } / Double(items.count)
-            let minF = items.map(\.maxF).min() ?? avgF
-            let maxF = items.map(\.maxF).max() ?? avgF
-            return TempBucket(
-                id: startTs,
-                startDate: Date(timeIntervalSince1970: startTs),
-                endDate: Date(timeIntervalSince1970: startTs + bucketSec),
-                avgF: avgF,
-                minF: minF,
-                maxF: maxF,
-                count: items.count
-            )
+        var segment = 0
+        var last: TimeInterval?
+        return ChartInterval.combine(series, minutes: bucketMinutes).map { block in
+            let start = block.ts / 1000
+            if let last, start - last > bucketSec { segment += 1 }
+            last = start
+            return TempBucket(id: start, startDate: Date(timeIntervalSince1970: start),
+                              endDate: Date(timeIntervalSince1970: start + bucketSec),
+                              avgF: block.sum / Double(block.count), minF: block.low,
+                              maxF: block.high, count: block.count, segment: segment)
         }
     }
 
@@ -159,6 +142,15 @@ struct ChartsSectionView: View {
                 EmptyView()
             }
         }
+        .onChange(of: summary.selectedDate) { _, _ in resetSelection() }
+        .onChange(of: bucketMinutes) { _, _ in resetSelection() }
+    }
+
+    private func resetSelection() {
+        selectedHrBucket = nil
+        selectedMotionBucket = nil
+        selectedTempBucket = nil
+        selectedSleepPoint = nil
     }
 
     // MARK: - Resolution Picker (5m / 10m / 15m)
@@ -177,9 +169,6 @@ struct ChartsSectionView: View {
                         guard bucketMinutes != mins else { return }
                         withAnimation(.snappy(duration: 0.25)) {
                             bucketMinutes = mins
-                            selectedHrBucket = nil
-                            selectedMotionBucket = nil
-                            selectedTempBucket = nil
                         }
                         onScrubTick()
                     } label: {
@@ -227,6 +216,7 @@ struct ChartsSectionView: View {
             }
 
             let buckets = hrBuckets
+            let single = Set(Dictionary(grouping: buckets, by: \.segment).filter { $0.value.count == 1 }.keys)
             if !buckets.isEmpty {
                 let minVal = max(35, ((buckets.map(\.minBpm).min() ?? 50) - 8) / 10 * 10)
                 let maxVal = min(210, ((buckets.map(\.maxBpm).max() ?? 120) + 12) / 10 * 10)
@@ -266,19 +256,25 @@ struct ChartsSectionView: View {
                         AreaMark(
                             x: .value("Time", b.midDate),
                             yStart: .value("Min", b.minBpm),
-                            yEnd: .value("Max", b.maxBpm)
+                            yEnd: .value("Max", b.maxBpm),
+                            series: .value("Interval", b.segment)
                         )
-                        .interpolationMethod(.catmullRom)
+                        .interpolationMethod(.linear)
                         .foregroundStyle(Theme.rose.opacity(0.14))
 
                         LineMark(
                             x: .value("Time", b.midDate),
-                            y: .value("Avg", b.avgBpm)
+                            y: .value("Avg", b.avgBpm),
+                            series: .value("Interval", b.segment)
                         )
-                        .interpolationMethod(.catmullRom)
+                        .interpolationMethod(.linear)
                         .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
                         .foregroundStyle(Theme.rose)
 
+                        if single.contains(b.segment) {
+                            PointMark(x: .value("Time", b.midDate), y: .value("Avg", b.avgBpm))
+                                .symbolSize(12).foregroundStyle(Theme.rose)
+                        }
                         if let sel = selectedHrBucket, sel.id == b.id {
                             RuleMark(x: .value("Time", b.midDate))
                                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -502,6 +498,7 @@ struct ChartsSectionView: View {
             }
 
             let buckets = tempBuckets
+            let single = Set(Dictionary(grouping: buckets, by: \.segment).filter { $0.value.count == 1 }.keys)
             if !buckets.isEmpty {
                 let minF = floor((buckets.map(\.minF).min() ?? 86) - 1.5)
                 let maxF = ceil((buckets.map(\.maxF).max() ?? 95) + 1.5)
@@ -510,19 +507,25 @@ struct ChartsSectionView: View {
                     AreaMark(
                         x: .value("Time", b.midDate),
                         yStart: .value("Min", b.minF),
-                        yEnd: .value("Max", b.maxF)
+                        yEnd: .value("Max", b.maxF),
+                        series: .value("Interval", b.segment)
                     )
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(.linear)
                     .foregroundStyle(Theme.blue.opacity(0.14))
 
                     LineMark(
                         x: .value("Time", b.midDate),
-                        y: .value("Temp", b.avgF)
+                        y: .value("Temp", b.avgF),
+                        series: .value("Interval", b.segment)
                     )
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(.linear)
                     .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
                     .foregroundStyle(Theme.blue)
 
+                    if single.contains(b.segment) {
+                        PointMark(x: .value("Time", b.midDate), y: .value("Temp", b.avgF))
+                            .symbolSize(12).foregroundStyle(Theme.blue)
+                    }
                     if let sel = selectedTempBucket, sel.id == b.id {
                         RuleMark(x: .value("Time", b.midDate))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))

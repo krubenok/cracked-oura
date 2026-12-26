@@ -7,6 +7,10 @@ struct SettingsSheetView: View {
     @AppStorage("refreshOutcome") private var refreshOutcome = "No background run recorded"
     @AppStorage("checkRingFeatures") private var checkRingFeatures = false
     @AppStorage("ringFeatureModes") private var ringFeatureModes = ""
+    @State private var url = DeviceSettings.workerURL
+    @State private var token = DeviceSettings.syncToken
+    @State private var key = DeviceSettings.ringKey
+    @State private var tag = DeviceSettings.ringTag
     @State private var weightLbs: Double = 195
     @State private var heightFeet: Int = 6
     @State private var heightInches: Int = 1
@@ -36,7 +40,15 @@ struct SettingsSheetView: View {
                     .foregroundStyle(Theme.emerald)
                 }
 
+                HealthSettings()
+                HealthExportSettings(date: store.selectedDateKey)
+
                 Section("Background sync") {
+                    if UIApplication.shared.backgroundRefreshStatus != .available {
+                        Text("Background App Refresh is unavailable. Check Settings and Low Power Mode.")
+                            .foregroundStyle(Theme.amber)
+                    }
+                    SyncSettings()
                     Text(refreshSchedule)
                     Text(refreshOutcome)
                     Text("iOS decides when to run background refresh. Reopening the app after a minute also triggers a sync.")
@@ -66,12 +78,15 @@ struct SettingsSheetView: View {
                 }
 
                 Section("Cloudflare Sync & Ring Security") {
-                    TextField("Worker URL", text: $store.workerURL)
+                    if let message = store.errorMessage {
+                        Text(message).font(.footnote).foregroundStyle(Theme.amber)
+                    }
+                    TextField("Worker URL", text: $url)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Sync Token", text: $store.syncToken)
-                    SecureField("Ring AES-128 Key (32 hex)", text: $store.ringAuthKeyHex)
-                    TextField("Locked Ring Tag (e.g. 59)", text: $store.lockedRingTag)
+                    SecureField("Sync Token", text: $token)
+                    SecureField("Ring AES-128 Key (32 hex)", text: $key)
+                    TextField("Locked Ring Tag (e.g. 59)", text: $tag)
                         .textInputAutocapitalization(.never)
                 }
             }
@@ -87,7 +102,7 @@ struct SettingsSheetView: View {
                     Button("Cancel") { store.send(.setSettingsPresented(false)) }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") { store.send(.saveSettings) }
+                    Button("Save") { store.send(.saveSettings(url, token, key, tag)) }
                         .fontWeight(.semibold)
                 }
             }

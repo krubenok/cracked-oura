@@ -1,0 +1,69 @@
+include:
+  - project.yml
+name: OuraWithWatch
+targets:
+  CrackedOura:
+    sources:
+      - path: WatchBridge
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WATCH_COMPANION
+    dependencies:
+      - target: OuraWatch
+        embed: true
+  OuraWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - path: OuraWatch
+      - path: Shared/Models/WristSummary.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(OURA_BUNDLE_ID).watchkitapp
+        TARGETED_DEVICE_FAMILY: 4
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+    entitlements:
+      path: OuraWatch/OuraWatch.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).watchshared
+    info:
+      path: OuraWatch/Info.plist
+      properties:
+        WatchGroup: $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).watchshared
+        CFBundleDisplayName: Oura Local
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: $(OURA_BUNDLE_ID)
+    dependencies:
+      - target: WatchWidget
+        embed: true
+
+  WatchWidget:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - path: WatchWidget
+      - path: Shared/Models/WristSummary.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(OURA_BUNDLE_ID).watchkitapp.widgets
+        TARGETED_DEVICE_FAMILY: 4
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+    entitlements:
+      path: WatchWidget/WatchWidget.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).watchshared
+    info:
+      path: WatchWidget/Info.plist
+      properties:
+        WatchGroup: $(AppIdentifierPrefix)$(OURA_BUNDLE_ID).watchshared
+        CFBundleDisplayName: Oura Local
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

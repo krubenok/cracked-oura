@@ -79,7 +79,7 @@ The overnight upload also contained a late `0x76` interval. When the ring suppli
 
 ## Personal Worker and iPhone
 
-The bridge stores raw frames in `oura-events.jsonl` locally. Cloud forwarding is optional. To enable it, use a private `cloudflare-sync.json` with `workerUrl` (HTTPS) and `syncToken`. Set Worker variable `RING_ID` to the paired tag with a lowercase `0x` prefix. For private deployments set `REQUIRE_AUTH=true` and configure distinct `SYNC_TOKEN` and `MCP_TOKEN` secrets. Configure Access as described below or provide a separate `DASHBOARD_PASSWORD` for the standalone password page. Apply all D1 migrations. The Mac and phone send selected sensor frames and device status in batches of up to 40. The ring key, hardware address, diagnostics and unknown tags stay off the Worker.
+The bridge stores raw frames in `oura-events.jsonl` locally. Cloud forwarding is optional. To enable it, use a private `cloudflare-sync.json` with `workerUrl` (HTTPS) and `syncToken`. Set Worker variable `RING_ID` to the paired tag with a lowercase `0x` prefix. For private deployments set `REQUIRE_AUTH=true` and configure distinct `SYNC_TOKEN` and `MCP_TOKEN` secrets. Configure Access as described below or provide a separate `DASHBOARD_PASSWORD` for the standalone password page. Apply all D1 migrations. The Mac sends up to 40 frames at a time. The phone sends up to 320 frames and records a protected checkpoint after each acknowledged page. The Worker splits pages into groups of 16 records per insert. The ring key, hardware address, diagnostics and unknown tags stay off the Worker.
 
 Generate the iOS project from `ios/project.yml` with XcodeGen. Choose a personal `OURA_BUNDLE_ID` and signing team for the app and widget. Use empty strings for the URL, token and ring key in the ignored `LocalConfig.swift` when configuring at runtime. In Ring Settings enter the HTTPS Worker URL, sync token and two-digit ring tag. Leave the ring key empty for cloud-only operation. For direct BLE, stop the Mac client first and provide the owner's existing ring key. The app and widget share Worker settings and a snapshot through Keychain. The ring key belongs only to the app.
 
@@ -116,30 +116,72 @@ The decoder interpolates beats at 2 Hz, applies a Hann window and looks for a na
 
 ### Database usage and interrupted uploads
 
-The Worker keeps the original append-only `ring_events` log and builds three derived tables inside the same private D1 database on first use. The one-time build reads existing history. Subsequent updates use the database row ID to pick up newly inserted events, including older ring timestamps that arrived late. A single transaction updates all three tables.
+Apply `0005_ring_packs.sql` before deploying the updated Worker. See [the upgrade steps](README.md#upgrade-an-existing-worker). The migration creates two empty tables and two indexes. It leaves previous readings in place. The Worker combines both logs for the phone, web dashboard, reports, widgets and MCP.
 
 | Table | Contents |
 | --- | --- |
-| `event_totals` | Count, highest ring timestamp and last indexed row ID per ring |
-| `event_days` | Event counts by date and the small subset needed for sleep calibration |
-| `event_pages` | Groups of up to 512 records for the day decoder |
+| `ring_events` | Original raw log. Its unique index checks retries that overlap pre-upgrade history. |
+| `event_totals`, `event_days`, `event_pages` | Derived indexes for the original log. The first build reads the old rows once. Subsequent checks use the highest indexed row ID. |
+| `ring_packs` | New raw log. Each row holds up to 320 packets for one ring, calendar day and hardware clock hour. |
+| `ring_pack_days` | Counts and sleep calibration data for the new log. Updated in the same transaction as the packets. |
+| `decoded_days` | Regenerable daily summaries for up to 35 dates per ring. Older dates remain available from both logs. |
 
-Normal ingestion only adds events. If you edit, delete or restore raw history outside the app, clear all three derived tables together in the same maintenance transaction. Their rows also contain personal sensor data. The next full state request rebuilds them. Include all three in any retention or erasure plan. An unchanged dashboard poll reads just the ring status. Polls run every two minutes on the visible current day. Manual refresh and the half-hour refresh also fetch profile and activity changes.
+The Mac and phone send at most 320 packets per request. A normal frame already contains the tag, length and tick. The Worker checks those fields before storing the original bytes together in a SQLite BLOB. For these blocks, `clock_ms + tick × 100` gives the stored event time in milliseconds. A null `clock_ms` identifies JSON tuples that preserve explicit metadata, including zero ticks.
 
-The Duo saves each pending upload on the phone before transmission. It retries on the next cloud refresh or ring sync. The outbox and latest successful daily snapshot use iOS file protection, exclude backups and are scoped to the Worker URL, token and ring. Avoid uninstalling or changing these settings with a pending upload. The app merges repeated ring reads and clears the pending file after acknowledgement. If a connection drops after a partial upload, D1 ignores records already inserted. Background delivery still depends on iOS scheduling.
+The duplicate check uses the ring, tag, tick and complete packet bytes. It ignores upload time, time zone, batch boundaries and retry order. Distinct packets sharing a tick survive. Only potentially repeated ticks require a lookup. For new history the Worker checks the affected hardware hours by index. Each block's `position` is the number of packets already committed to the new log. If two clients append at that position, [D1 rolls back the conflicting batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) and the Worker checks for duplicates again before retrying. Identical retries with unchanged status perform zero writes.
 
-[Cloudflare counts scanned rows](https://developers.cloudflare.com/d1/platform/pricing/). At the daily limit, the Worker returns HTTP 503 with `D1_DAILY_LIMIT` and a `Retry-After` header for midnight UTC. The web page pauses automatic refresh until then. Open the app after the reset to retry immediately. The local D1 suite measures row counts for an 8,403-event fixture and checks that duplicate and concurrent submissions preserve the correct totals.
+Back up both logs, `ring_status` and `ring_pack_days` together. Keep a Worker that understands both formats after the first packed upload. A pre-upgrade Worker or a query against only `ring_events` would miss newer packets. Include all sensor tables and caches in any retention or erasure plan. Use the authenticated `/api/state?view=cursor` for the combined count and maximum tick. An unchanged dashboard or widget poll costs one status read.
 
-#### What the D1 outage taught us
+The Duo saves each pending upload on the phone before transmission. It retries on the next cloud refresh or ring sync. The outbox and latest successful daily snapshot use iOS file protection, exclude backups and are scoped to the Worker URL, token and ring. Avoid uninstalling or changing these settings with a pending upload. The app merges repeated ring reads and clears the pending file after acknowledgement. If a connection drops after a partial upload, the phone resumes at the first unacknowledged page. The Worker skips previously accepted packets. Background delivery still depends on iOS scheduling.
+
+[Cloudflare counts rows scanned and rows written, including index writes](https://developers.cloudflare.com/d1/platform/pricing/). The free account includes 5 million rows read and 100,000 rows written per UTC day. Each free database has a [500 MB size limit](https://developers.cloudflare.com/d1/platform/limits/). At the daily limit, the Worker returns HTTP 503 with `D1_DAILY_LIMIT` and a `Retry-After` header for midnight UTC. The web page pauses automatic refresh until then. Open the app after the reset to retry immediately. The local D1 suite checks row counts, simultaneous uploads, interruption and exact replay.
+
+#### Measured row costs
+
+Run `npm run test:budget` in `cloudflare/`. It uses Miniflare's D1 row counters and synthetic 20-byte packets. The catch-up simulates a six-day transfer. The comparison used the upload handler at `ebb3c5f` and the same input, with the legacy indexes already initialized. The current test also checks the sync cursor. These are local measurements. Actual usage varies with other clients, upload boundaries, wear, dates and packet sizes.
+
+| Workload | Previous writes | Current writes | Current reads |
+| --- | ---: | ---: | ---: |
+| 40 new packets in one block | 88 | 6 | 9 |
+| Same 40 packets again | 4 | 0 | 11 |
+| 59,045 new packets in batches of 320 | 122,644 | 1,311 | 1,982 |
+| Same backlog in batches of 277 with a different time zone | 4,051 | 0 | 3,014 |
+| 59,045 new packets from a client sending 40 at a time | — | 7,683 | 14,870 |
+| 14,400 packets in 48 syncs, each with a retry, phone refresh, widget refresh and unchanged poll | — | 289 | 3,740 |
+
+The 59,045-packet run used 312 blocks. Local database growth fell from 15.35 MB to 1.79 MB. The first real phone sync after deployment stored 848 distinct packets in five blocks. Cloudflare reported 22 rows written and 143 rows read in that minute, including the dashboard refresh. Both logs remained available.
+
+#### Check production usage
+
+- For the daily quota, use [D1 row metrics](https://developers.cloudflare.com/d1/observability/metrics-analytics/) from midnight UTC and include every database in the account. The rolling 24 hours in `wrangler d1 info` may include the previous quota day.
+- To locate expensive statements, run `npx wrangler d1 insights DB --time-period 1h --sort-by writes` in `cloudflare/`. Query Insights uses sampled statements. Check database totals for the actual billing window.
+- Compare the combined cursor count with the sum of the dates returned by `list_available_dates`. For new uploads, `sum(packet_count)`, `max(position + packet_count)` and the sum of daily counts in `ring_pack_days` should agree for the same ring. Avoid scanning the raw log for routine checks.
+
+#### Daily summaries and mobile performance
+
+A full day can contain more than ten thousand packets. Repeated decoding during the first eight-day comparison triggered [Cloudflare error 1102](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). Repeated state queries now use `decoded_days`. The cache revision includes the decoder version, time bounds, hardware clock, profile, activities, sleep calibration and the event counts for the selected and neighboring dates. A late packet invalidates the relevant days. Today’s revision also rolls every 15 minutes to refresh time-dependent estimates. Bump the version in `cacheRevision` whenever the decoder output or thresholds change. The cache is optional. A failed cache write leaves the event log untouched. API responses still use private no-store headers.
+
+The dashboard and compact MCP reports share the same cached day when their time bounds and inputs match. Detailed MCP timelines still decode every reading. The Worker groups events by occurrence time in the requested local day. This matters after travel when a packet’s stored date can differ from the requested date. The phone sends the selected day’s offset at midnight and duration separately from the current offset. The raw hardware tick and Health sync identifier stay the same when the date grouping changes. A six-hour lookback supplies overnight packets. Previous dates in the original event index still reflect the upload time zone.
+
+| Request | Result |
+| --- | --- |
+| `view=phone` | Full-day five-minute chart buckets. Pulse uses beat-weighted sums and counts. The phone combines them for ten- and fifteen-minute charts. |
+| `view=trends` | Daily estimates and tag labels without journal notes or dashboard chart arrays. |
+| `health=1` with either mobile view | The first eligible pulse at least five minutes after the prior one, individual step estimates and sleep stages. No HealthKit data is sent to the Worker. |
+| `view=widget` | Today’s summary. The same `knownDay` and `since` sync timestamp can return HTTP 204 with one status lookup. Midnight invalidates this shortcut. |
+| Default dashboard and `view=health` | The existing response formats, including the complete pulse list for legacy Health clients. |
+
+The eight-day read-only comparison checked the full and compact responses through the native Swift exporter. Replaying the plans into already-covered intervals produced no new candidates. The phone responses with Health enabled totaled roughly 729 KB, compared with 3.82 MB for the older Health responses, before compression. These measurements depend on wear and packet volume. They are separate from on-device read-back of HealthKit records.
+
+#### Earlier read-limit incident
 
 The phone could still read the ring while the Worker rejected both uploads and state requests. The old app displayed `NSURLErrorDomain -1011` for any unsuccessful HTTP response. An authenticated request exposed the D1 daily read limit. [D1 Query Insights](https://developers.cloudflare.com/d1/observability/metrics-analytics/) showed that counting every stored record after each upload was the largest cost. Looking up available dates and reloading timelines every 20 seconds also scanned history repeatedly.
 
-The new Worker updates the cache from newly inserted database IDs. Ring timestamps can arrive out of order, so the indexed position follows insertion order. The SQLite query uses the integer primary key range directly. Measuring `meta.rows_read` caught a query plan that still scanned history when grouping through a secondary index.
+The first optimization built the legacy indexes from newly inserted database IDs. Ring timestamps can arrive out of order, so the indexed position follows insertion order. The SQLite query uses the integer primary key range directly. Measuring `meta.rows_read` caught a query plan that still scanned history when grouping through a secondary index.
 
 | Operation | Measured result |
 | --- | --- |
-| Synthetic history of 8,403 events | Three old state queries scanned 25,209 rows together. A complete repeat request with the cache ready scanned 31. The first build cost 50,470 reads including setup and the initial request. |
-| Synthetic upload | A 40-record upload used 315 reads. Repeating the same upload used 52 and preserved the total. |
+| Synthetic history of 8,403 events | The metadata, date and event queries originally scanned 8,403, 16,806 and 16,806 rows. With the current decoded cache ready, a repeat request scanned 12. The initial request including index setup cost 50,454 reads in the local test. |
 | Live verification after recovery | The running total and unchanged-dashboard check each read one row. Reading the 19 cached pages covered 8,603 events for the selected day. |
 
 The first successful retry delivered 438 queued records. The next sync added 1,165 more. The resulting 10,006 events agreed with the sum of daily counts, and the cached latest timestamp matched the original log. The test covered replay through a real outage. Future costs depend on record volume and how often clients request history.
@@ -287,6 +329,10 @@ cat scanner.swift tests/InfoQueryTests.swift | swift -D PROBE_TESTS -
 cat ios/CrackedOura/Dependencies/RingFeatureReport.swift tests/RingFeatureTests.swift | swift -
 cat ios/CrackedOura/Dependencies/ContactPulse.swift tests/ContactPulseTests.swift | swift -
 cat ios/Shared/Models/OuraModels.swift ios/CrackedOura/Dependencies/SyncOutbox.swift tests/SyncOutboxTests.swift | swift -swift-version 6 -
+cat ios/Shared/Models/OuraModels.swift ios/CrackedOura/Dependencies/HealthPlan.swift tests/HealthPlanTests.swift | swift -swift-version 6 -
 node --test tests/session.mjs
 (cd cloudflare && npm test)
+(cd cloudflare && npm run test:budget)
+# On a Mac with Swift, verify synthetic Worker responses in the native models
+(cd cloudflare && npm run test:ios)
 ```
